@@ -6,5 +6,5 @@ package com.zllcy;
  */
 public interface Downloader {
 
-    void download(String url) throws Exception;
+    int download(String url) throws Exception;
 }

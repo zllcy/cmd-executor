@@ -10,7 +10,7 @@ import java.util.List;
 public class TdlDownloader implements Downloader{
 
     @Override
-    public void download(String url) throws Exception {
+    public int download(String url) throws Exception {
         List<String> command = new ArrayList<>();
         command.add("tdl");
         command.add("dl");
@@ -20,6 +20,6 @@ public class TdlDownloader implements Downloader{
         command.add(url);
         command.add("--proxy");
         command.add(Constants.PROXY_URL);
-        CmdExecutorUtil.ExecuteCommand(command);
+        return CmdExecutorUtil.ExecuteCommand(command);
     }
 }

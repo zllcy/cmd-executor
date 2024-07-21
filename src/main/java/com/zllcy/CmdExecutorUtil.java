@@ -10,7 +10,7 @@ import java.util.List;
  */
 public class CmdExecutorUtil {
 
-    public static void ExecuteCommand(List<String> command) throws Exception {
+    public static int ExecuteCommand(List<String> command) throws Exception {
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectErrorStream(true);
         Process process = builder.start();
@@ -19,8 +19,7 @@ public class CmdExecutorUtil {
         while ((line = reader.readLine()) != null) {
             System.out.println(line);
         }
-        int exitCode = process.waitFor();
-        System.out.println("Exit code: " + exitCode);
+        return process.waitFor();
     }
 
 }
