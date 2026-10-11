@@ -1,4 +1,6 @@
-package com.zllcy;
+package com.zllcy.download;
+
+import com.zllcy.config.Config;
 
 import java.nio.charset.Charset;
 import java.nio.file.Path;
@@ -48,6 +50,14 @@ public class TdlDownloader extends AbstractDownloader {
     protected String executableKey() {
         return "tdl.path";
     }
+
+    @Override
+    protected String toolName() {
+        return "tdl";
+    }
+
+    // progressParser 不覆写：tdl 是 Go 单进程多线程（-t/-l 参数控制内部并发），
+    // 既不派生子进程，也没有任何机器可读的进度输出，界面上只能显示不确定进度条
 
     @Override
     protected Charset charset() {

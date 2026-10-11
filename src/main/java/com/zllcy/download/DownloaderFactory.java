@@ -1,4 +1,6 @@
-package com.zllcy;
+package com.zllcy.download;
+
+import com.zllcy.config.Config;
 
 import java.util.Arrays;
 import java.util.List;
@@ -13,9 +15,14 @@ public class DownloaderFactory {
     private final List<Downloader> downloaders;
 
     public DownloaderFactory(Config config) {
-        this.downloaders = Arrays.asList(
+        this(Arrays.asList(
                 new TdlDownloader(config),
-                new YtdlpDownloader(config));
+                new YtdlpDownloader(config)));
+    }
+
+    /** 直接指定下载器列表。加站点时用它，自检时也用它注入假下载器 */
+    public DownloaderFactory(List<Downloader> downloaders) {
+        this.downloaders = downloaders;
     }
 
     public Downloader getDownloader(String url) {

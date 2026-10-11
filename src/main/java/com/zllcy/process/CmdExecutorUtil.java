@@ -1,4 +1,4 @@
-package com.zllcy;
+package com.zllcy.process;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -27,13 +27,21 @@ public final class CmdExecutorUtil {
     }
 
     /**
-     * 执行命令。进程起不来时返回 notLaunched 结果，而不是抛异常。
-     *
-     * @param command 命令与参数，第一个元素是可执行文件路径
-     * @param charset 子进程输出的解码字符集。yt-dlp 和 tdl 输出编码不同，
-     *                不能图省事用平台默认字符集，见 config.properties
+     * 执行命令，输出打到控制台。进程起不来时返回 notLaunched 结果，而不是抛异常。
      */
     public static CommandResult execute(List<String> command, Charset charset) {
+        return execute(command, charset, CommandListener.CONSOLE);
+    }
+
+    /**
+     * 执行命令。进程起不来时返回 notLaunched 结果，而不是抛异常。
+     *
+     * @param command  命令与参数，第一个元素是可执行文件路径
+     * @param charset  子进程输出的解码字符集。yt-dlp 和 tdl 输出编码不同，
+     *                 不能图省事用平台默认字符集，见 config.properties
+     * @param listener 输出与生命周期回调
+     */
+    public static CommandResult execute(List<String> command, Charset charset, CommandListener listener) {
         Path executable = Paths.get(command.get(0));
         if (looksLikePath(executable) && !Files.isRegularFile(executable)) {
             return CommandResult.notLaunched(
@@ -50,12 +58,15 @@ public final class CmdExecutorUtil {
             return CommandResult.notLaunched(describeLaunchFailure(e, executable));
         }
 
+        // 必须在读输出之前回调：用户可能在读到第一行之前就点了取消
+        listener.onStarted(process);
+
         Deque<String> tail = new ArrayDeque<>();
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(process.getInputStream(), charset))) {
             String line;
             while ((line = reader.readLine()) != null) {
-                System.out.println(line);
+                listener.onOutput(line);
                 if (tail.size() == TAIL_LIMIT) {
                     tail.removeFirst();
                 }
@@ -69,9 +80,29 @@ public final class CmdExecutorUtil {
             return CommandResult.launched(process.waitFor(), new ArrayList<>(tail));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            process.destroyForcibly();
+            killTree(process);
             return CommandResult.notLaunched("已中断");
         }
+    }
+
+    /**
+     * 强杀进程及其全部后代。取消下载用。
+     * <p>
+     * <b>顺序不能反</b>：父进程一死，它的子进程会被 Windows 改挂到别的父节点上，
+     * {@code descendants()} 就再也找不到了，所以必须先杀后代。
+     * <p>
+     * <b>也不能只杀父进程</b>：后代继承了子进程 stdout 管道的写端，只要还有一个后代活着，
+     * 上面那个 {@code readLine()} 就读不到 EOF。实测父进程被 destroyForcibly 之后，
+     * 读循环又继续阻塞了 5.5 秒直到孙进程自己退出——换成 ffmpeg 合并大文件就是好几分钟，
+     * 表现为任务永远停在「下载中」，后面排队的全不动。
+     */
+    public static void killTree(Process process) {
+        // 进程已经退出时不能再动手：Windows 会回收 PID，可能已经分配给别人了
+        if (process == null || !process.isAlive()) {
+            return;
+        }
+        process.toHandle().descendants().forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
     }
 
     /**

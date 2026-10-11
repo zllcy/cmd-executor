@@ -1,5 +1,10 @@
 package com.zllcy;
 
+import com.zllcy.config.Config;
+import com.zllcy.download.DownloaderContext;
+import com.zllcy.download.DownloaderFactory;
+import com.zllcy.process.CommandResult;
+
 import java.util.Scanner;
 
 /**

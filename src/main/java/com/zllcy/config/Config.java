@@ -1,9 +1,5 @@
-package com.zllcy;
+package com.zllcy.config;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.Reader;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -14,20 +10,19 @@ import java.util.Properties;
 /**
  * 配置。不可变，只有 getter，构造好之后交给各个 Downloader。
  * <p>
+ * 只管「怎么解释配置值」，「从哪读、怎么写」全在 {@link ConfigStore}。
  * 加载顺序（后者覆盖前者）：
  * <ol>
  *     <li>classpath 里的 config.properties（打进了 jar，默认值）</li>
- *     <li>工作目录下的 config.properties（可选，换机器跑 jar 时用，不必重新打包）</li>
+ *     <li>工作目录下的 config.properties（可选，界面里改配置写的就是这份）</li>
  * </ol>
- * 注意配置文件里的路径要写正斜杠，原因见文件内的注释说明。
+ * 注意配置文件里的路径最好写正斜杠，原因见文件内的注释说明。
  *
  * @author zllcy
  * @date 2026-10-11
  */
 public final class Config {
 
-    private static final String RESOURCE_PATH = "/config.properties";
-    private static final String LOCAL_FILE = "config.properties";
     private static final Charset DEFAULT_OUTPUT_CHARSET = StandardCharsets.UTF_8;
 
     private final Path tdlExe;
@@ -42,7 +37,12 @@ public final class Config {
     private final Charset ytdlpCharset;
     private final Charset tdlCharset;
 
-    private Config(Properties props) {
+    /**
+     * 包内可见而不是 private：自检要拿一份现造的 Properties 直接建 Config，
+     * 验证「存盘 → 读回 → 解释成路径」整条链路，而不是只比 Properties 字面量。
+     * 对外仍然是只能通过 {@link #load()} 拿到实例。
+     */
+    Config(Properties props) {
         this.tdlExe = path(props, "tdl.path");
         this.ytdlpExe = path(props, "ytdlp.path");
         this.denoExe = path(props, "ytdlp.deno");
@@ -57,39 +57,17 @@ public final class Config {
     }
 
     public static Config load() {
-        Properties props = new Properties();
-        readResource(props);
-        readLocalFile(props);
-        return new Config(props);
+        return load(ConfigStore.standard());
     }
 
     /**
-     * 读取 classpath 里的默认配置。
-     * 必须用 Reader 包一层：Properties.load(InputStream) 按 ISO-8859-1 解码，中文注释会乱码。
+     * 用指定的 store 加载。
+     * <p>
+     * 界面里注入过 store 的话必须走这个——写死 {@link ConfigStore#standard()} 的话，
+     * 重新加载会绕开注入的那个，读的是工作目录下的文件，注入等于白注。
      */
-    private static void readResource(Properties props) {
-        try (InputStream in = Config.class.getResourceAsStream(RESOURCE_PATH)) {
-            if (in == null) {
-                return;
-            }
-            try (Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
-                props.load(reader);
-            }
-        } catch (IOException e) {
-            throw new IllegalStateException("读取内置 config.properties 失败: " + e.getMessage(), e);
-        }
-    }
-
-    private static void readLocalFile(Properties props) {
-        Path file = Paths.get(LOCAL_FILE).toAbsolutePath().normalize();
-        if (!Files.isRegularFile(file)) {
-            return;
-        }
-        try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-            props.load(reader);
-        } catch (IOException e) {
-            throw new IllegalStateException("读取 " + file + " 失败: " + e.getMessage(), e);
-        }
+    public static Config load(ConfigStore store) {
+        return new Config(store.effective());
     }
 
     /**

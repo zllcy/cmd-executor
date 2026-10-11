@@ -12,8 +12,12 @@
         <!-- 源码里有中文字面量。不显式声明的话会按平台默认编码（中文 Windows = GBK）解码，
              在 IDEA 里没事（IDEA 按文件编码编译），但真跑 mvn package 打出的中文是乱码 -->
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <maven.compiler.source>8</maven.compiler.source>
-        <maven.compiler.target>8</maven.compiler.target>
+        <!-- 用 release 而不是 source/target：后者只限制字节码版本，不限制用到的 API。
+             之前写 8 却用 JDK 11 编译，能引 ProcessHandle 这类 Java 9+ API 而编译通过，
+             产物到 Java 8 上一跑才 NoSuchMethodError。release 会真的按 Java 11 的 API 表校验。
+             定 11 是因为取消下载要用 ProcessHandle.descendants() 杀整棵进程树，
+             否则子进程（ffmpeg）活着会一直占着输出管道，任务卡住不结束。 -->
+        <maven.compiler.release>11</maven.compiler.release>
     </properties>
 
     <build>

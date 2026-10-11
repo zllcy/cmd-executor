@@ -1,4 +1,7 @@
-package com.zllcy;
+package com.zllcy.download;
+
+import com.zllcy.config.Config;
+import com.zllcy.process.ProgressParser;
 
 import java.nio.charset.Charset;
 import java.nio.file.Path;
@@ -31,6 +34,16 @@ public class YtdlpDownloader extends AbstractDownloader {
     @Override
     protected String executableKey() {
         return "ytdlp.path";
+    }
+
+    @Override
+    protected String toolName() {
+        return "yt-dlp";
+    }
+
+    @Override
+    protected ProgressParser progressParser() {
+        return ProgressParser.YTDLP;
     }
 
     @Override
