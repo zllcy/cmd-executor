@@ -3,13 +3,10 @@ package com.zllcy.task;
 /**
  * 一个下载任务的生命周期状态。
  * <p>
- * 没有单独的「取消中」状态：用户点了取消之后到进程真的死掉之间有几百毫秒，
- * 这段时间任务仍然是「下载中」，界面照样能把「取消中…」显示出来
- * （{@code state == RUNNING && isCancelRequested()} 就是这个意思），
- * 为此多一个枚举常量不划算。
+ * 没有单独的「取消中」状态：用户点了取消到进程真的死掉之间有几百毫秒，任务仍然是 RUNNING，
+ * 界面靠 {@code isCancelRequested()} 显示「取消中…」，为此多一个枚举常量不划算。
  *
  * @author zllcy
- * @date 2026-10-11
  */
 public enum TaskState {
 

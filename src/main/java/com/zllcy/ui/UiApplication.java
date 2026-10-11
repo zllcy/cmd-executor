@@ -10,7 +10,6 @@ import javax.swing.UIManager;
  * 图形界面的入口。命令行入口是 {@link com.zllcy.CmdExecutorApplication}，两者互不影响。
  *
  * @author zllcy
- * @date 2026-10-11
  */
 public final class UiApplication {
 
@@ -48,7 +47,7 @@ public final class UiApplication {
     }
 
     /**
-     * 安全网：从 IDEA 点红色 Stop，或者在控制台 Ctrl+C，JVM 会直接退出，走不到关窗流程。
+     * 安全网：从 IDEA 点红色 Stop 或控制台 Ctrl+C 时 JVM 直接退出，走不到关窗流程，
      * 没有这个 hook 的话 yt-dlp / ffmpeg 会变成孤儿进程继续跑。
      */
     private static void registerKillHook(DownloadFrame frame) {

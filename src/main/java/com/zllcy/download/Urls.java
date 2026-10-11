@@ -8,24 +8,19 @@ import java.util.Locale;
  * 全部是纯函数，方便单独验证。
  *
  * @author zllcy
- * @date 2026-10-11
  */
 public final class Urls {
 
     private Urls() {
     }
 
-    /**
-     * "t.me/xxx" -> "https://t.me/xxx"；已经有协议头的原样返回。
-     */
+    /** "t.me/xxx" -> "https://t.me/xxx"；已经有协议头的原样返回 */
     public static String normalize(String raw) {
         String url = raw == null ? "" : raw.trim();
         return hasScheme(url) ? url : "https://" + url;
     }
 
-    /**
-     * 取小写主机名，解析不出来返回 null。
-     */
+    /** 取小写主机名，解析不出来返回 null */
     public static String hostOf(String raw) {
         try {
             String host = URI.create(normalize(raw)).getHost();

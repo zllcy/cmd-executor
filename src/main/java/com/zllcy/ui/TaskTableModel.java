@@ -15,7 +15,6 @@ import java.util.List;
  * 任务列表的表格模型。
  *
  * @author zllcy
- * @date 2026-10-11
  */
 public final class TaskTableModel extends AbstractTableModel {
 
@@ -74,10 +73,7 @@ public final class TaskTableModel extends AbstractTableModel {
         return false;
     }
 
-    /**
-     * 必须实现：不实现的话所有列都是 Object，进度列拿不到 Double，
-     * 也就没法用进度条渲染，将来加排序也会变成按字符串比。
-     */
+    /** 不实现的话所有列都是 Object，进度列拿不到 Double，也就没法用进度条渲染 */
     @Override
     public Class<?> getColumnClass(int column) {
         if (column == 0) {
@@ -108,10 +104,8 @@ public final class TaskTableModel extends AbstractTableModel {
     }
 
     /**
-     * 进度列的渲染器：画成进度条。
-     * <p>
-     * 必须拿着 model——光看单元格的值分不清「还没开始」和「正在下但拿不到百分比」，
-     * 两者都是负数，但一个该显示空条，另一个该显示跑马灯。
+     * 进度列的渲染器：画成进度条。必须拿着 model——光看单元格的值分不清「还没开始」和
+     * 「正在下但拿不到百分比」，两者都是负数，但一个该显示空条，另一个该显示跑马灯。
      */
     public static final class ProgressRenderer extends JProgressBar implements TableCellRenderer {
 

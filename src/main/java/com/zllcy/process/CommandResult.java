@@ -8,7 +8,6 @@ import java.util.List;
  * 用它取代「返回 int 退出码」是为了让失败带上原因，调用方想忽略都难。
  *
  * @author zllcy
- * @date 2026-10-11
  */
 public final class CommandResult {
 

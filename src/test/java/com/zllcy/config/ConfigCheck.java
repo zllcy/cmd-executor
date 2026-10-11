@@ -1,5 +1,7 @@
 package com.zllcy.config;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,16 +12,12 @@ import java.util.Properties;
 import java.util.stream.Stream;
 
 /**
- * 配置存读的自检。
+ * 配置存读的自检。全程在临时目录里跑，一个字节都不会碰项目根下真正的 {@code config.properties}。
  * <p>
- * 全程在临时目录里跑，一个字节都不会碰项目根下真正的 {@code config.properties}——
- * 那是用户的东西。
- * <p>
- * 重点盖的是「存下去再读回来还是不是原来那个值」。这类 bug 不会当场报错，
+ * 重点盖的是「存下去再读回来还是不是原来那个值」——这类 bug 不会当场报错，
  * 而是过几天以「路径怎么不对了」的形式出现，最难查。
  *
  * @author zllcy
- * @date 2026-10-11
  */
 public final class ConfigCheck {
 
@@ -32,8 +30,7 @@ public final class ConfigCheck {
     public static void main(String[] args) throws Exception {
         Path root = Files.createTempDirectory("cmd-executor-check");
         try {
-            // 每个用例一个独立目录。共用一个文件的话，前一个用例写进去的配置会被后一个读到——
-            // 第一版就是这么写的，结果「只写差异」那条断言读到的是上一个用例留下的 tdl.path
+            // 每个用例一个独立目录：共用一个文件的话，前一个用例写进去的值会被后一个读到
             checkSchemaCoversTemplate(tempDir(root, "schema"));
             checkRoundTrip(tempDir(root, "roundtrip"));
             checkPathSurvivesIntoConfig(tempDir(root, "path"));
@@ -42,9 +39,11 @@ public final class ConfigCheck {
             checkForeignKeysSurvive(tempDir(root, "foreign"));
             checkAllDefaultsRemovesFile(tempDir(root, "defaults"));
             checkBomStripped(tempDir(root, "bom"));
+            checkCharsetWarningIsCollected(tempDir(root, "charset-warn"));
+            checkCookieWarningGoesToCallback(tempDir(root, "cookies"));
+            checkWarningsNeverReachStdout(tempDir(root, "silent"));
         } catch (IllegalStateException e) {
-            // 内置模板读不到的话（资源没拷进输出目录），后面每条都跑不下去。
-            // 上面那条已经报过原因了，这里补一条收尾，免得甩一坨堆栈看着像程序崩了
+            // 内置模板读不到（资源没拷进输出目录）后面每条都跑不下去，补一条收尾，免得甩一坨堆栈
             System.out.println("  FAIL  后续检查无法继续：" + e.getMessage());
             failed++;
         } finally {
@@ -59,8 +58,7 @@ public final class ConfigCheck {
     }
 
     /**
-     * 模板里出现的每个键，界面都得能改到。
-     * 这条防的是「有人往 config.properties 加了一项，却忘了加进 KEYS」——
+     * 模板里出现的每个键，界面都得能改到——防的是「往 config.properties 加了一项却忘了加进 KEYS」，
      * 那种情况下这一项在界面上根本不显示，用户既看不到也删不掉。
      */
     private static void checkSchemaCoversTemplate(Path dir) {
@@ -100,9 +98,8 @@ public final class ConfigCheck {
     }
 
     /**
-     * 反斜杠路径要能一路走到 {@link Config} 的 getter 上。
-     * 光比 Properties 字面量不够——模板里专门警告过反斜杠会被吃掉，
-     * 所以这里走的是一条完整的「存盘 → 读回 → 解释成路径」。
+     * 反斜杠路径要能一路走到 {@link Config} 的 getter 上。光比 Properties 字面量不够——
+     * 模板里专门警告过反斜杠会被吃掉，所以这里走完整的「存盘 → 读回 → 解释成路径」。
      */
     private static void checkPathSurvivesIntoConfig(Path dir) throws Exception {
         System.out.println("[反斜杠路径不被吃掉]");
@@ -118,11 +115,9 @@ public final class ConfigCheck {
     }
 
     /**
-     * 只写与内置默认不同的项，没动过的项不该出现在覆盖文件里。
-     * <p>
-     * 「只有一项」这条同时防着一个很阴的坑：算「现有内容」时如果拿覆盖文件当完整配置读，
-     * 缺的键会被当成空串，模板里凡是值非空的项（{@code ytdlp.charset=UTF-8} 等）
-     * 就都成了「被改成了空」。表现出来就是这里期望 1 却数出 5 行。
+     * 只写与内置默认不同的项，没动过的项不该出现在覆盖文件里。「只有一项」这条还防着一个很阴的坑：
+     * 算「现有内容」时如果拿覆盖文件当完整配置读，缺的键会被当成空串，模板里凡是值非空的项
+     * 就都成了「被改成了空」——表现出来就是这里期望 1 却数出 5 行。
      */
     private static void checkOnlyDiffIsWritten(Path dir) throws Exception {
         System.out.println("[只写差异]");
@@ -138,9 +133,7 @@ public final class ConfigCheck {
     }
 
     /**
-     * 内容没变就不该重写文件。
-     * <p>
-     * 用「往文件里塞一行注释，看它还在不在」来判定，而不是比 mtime——
+     * 内容没变就不该重写文件。用「往文件里塞一行注释，看它还在不在」判定，而不是比 mtime——
      * 重写是确定性的，时间戳的精度不是。
      */
     private static void checkUnchangedFileIsNotRewritten(Path dir) throws Exception {
@@ -164,10 +157,8 @@ public final class ConfigCheck {
     }
 
     /**
-     * 用户手写的、本工具不认识的键不能被悄悄删掉。
-     * <p>
-     * 这是第一版实现里真实存在过的 bug：保存时只写受管键，
-     * 于是文件里那行 {@code my.key=...} 就随着下一次保存人间蒸发了。
+     * 用户手写的、本工具不认识的键不能被悄悄删掉——第一版就丢过：保存时只写受管键，
+     * 文件里那行 {@code my.key=...} 随下一次保存人间蒸发。
      */
     private static void checkForeignKeysSurvive(Path dir) throws Exception {
         System.out.println("[不认识的键要留着]");
@@ -220,7 +211,99 @@ public final class ConfigCheck {
         is("BOM 被剥掉了，键名没被污染", store.local().getProperty("tdl.charset"), "GBK");
     }
 
+    /**
+     * 字符集写错时不能当场打印，得攒进 {@link Config#warnings()} 交给加载方——
+     * 界面模式下构造 Config 时窗口还没建起来，打到 stdout 用户永远看不到。
+     */
+    private static void checkCharsetWarningIsCollected(Path dir) throws Exception {
+        System.out.println("[字符集写错要攒起来]");
+        ConfigStore store = store(dir);
+        Properties edited = store.effective();
+        edited.setProperty("ytdlp.charset", "NOT-A-CHARSET");
+        store.save(edited);
+
+        Config config = new Config(store.effective());
+        is("字符集退回默认的 UTF-8", config.ytdlpCharset(), StandardCharsets.UTF_8);
+        ok("攒下一条警告，且点明了是哪个键" + config.warnings(),
+                config.warnings().size() == 1 && config.warnings().get(0).contains("ytdlp.charset"));
+    }
+
+    /**
+     * cookies 文件配了却不在时，提示要走调用方给的口子——这个判断是在 worker 线程上下载途中做的。
+     * 内置模板里 bilibili 那条本来就指向不存在的文件，所以不能「构造时统一查一遍」。
+     */
+    private static void checkCookieWarningGoesToCallback(Path dir) throws Exception {
+        System.out.println("[cookies 缺失走回调]");
+        ConfigStore store = store(dir);
+        Path missing = dir.resolve("没有这个文件.txt");
+
+        Properties edited = store.effective();
+        edited.setProperty("ytdlp.cookies.youtube", missing.toString());
+        store.save(edited);
+        Config config = new Config(store.effective());
+
+        List<String> said = new ArrayList<>();
+        // 这两个「期望 null」不能走 is()：它拿 expected.equals(actual) 比，期望值传 null 会空指针
+        ok("文件不存在时返回 null（不带 cookies 继续下）",
+                config.cookieFor("www.youtube.com", said::add) == null);
+        ok("说了一句话，且带上具体是哪个文件" + said,
+                said.size() == 1 && said.get(0).contains("没有这个文件"));
+
+        // 反方向：没配 cookies 的站点本来就该安安静静，多嘴就成了噪音
+        ok("站点没配 cookies 时也返回 null", config.cookieFor("example.com", said::add) == null);
+        is("而且一句话都不说", said.size(), 1);
+
+        // 文件真的在：既要用它，也不能吭声
+        Path present = dir.resolve("cookies.txt");
+        Files.writeString(present, "# netscape\n", StandardCharsets.UTF_8);
+        Properties withFile = store.effective();
+        withFile.setProperty("ytdlp.cookies.youtube", present.toString());
+        store.save(withFile);
+
+        Config second = new Config(store.effective());
+        is("文件在就把它拿出来", second.cookieFor("www.youtube.com", said::add),
+                present.toAbsolutePath().normalize());
+        is("还是不吭声", said.size(), 1);
+    }
+
+    /**
+     * 这两处提示以前是直接 {@code System.out.println} 的。换掉 stdout 跑一遍，必须一个字都没有。
+     * 断言放在恢复 stdout 之后：{@code ok()} 自己也要往控制台打，不恢复的话会被一起收走，
+     * 这个用例就既看不见结果、又永远「通过」。
+     */
+    private static void checkWarningsNeverReachStdout(Path dir) throws Exception {
+        System.out.println("[不再往标准输出跑]");
+        ConfigStore store = store(dir);
+        Properties edited = store.effective();
+        edited.setProperty("ytdlp.charset", "NOT-A-CHARSET");
+        edited.setProperty("ytdlp.cookies.youtube", dir.resolve("还是没有.txt").toString());
+        store.save(edited);
+
+        Config[] holder = new Config[1];
+        String printed = captureStdout(() -> {
+            holder[0] = new Config(store.effective());
+            holder[0].cookieFor("www.youtube.com", line -> { });
+        });
+
+        // 先确认警告确实产生了，否则下面那条会因为「本来就什么都没发生」而假绿
+        ok("前提：构造 Config 确实攒下了警告", !holder[0].warnings().isEmpty());
+        is("构造 + 取 cookies 全程没往标准输出打东西", printed, "");
+    }
+
     // —— 辅助 ——
+
+    /** 换掉 System.out 跑一段，返回期间打出来的东西 */
+    private static String captureStdout(Runnable action) {
+        PrintStream original = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try {
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            action.run();
+        } finally {
+            System.setOut(original);
+        }
+        return captured.toString(StandardCharsets.UTF_8);
+    }
 
     private static Path tempDir(Path root, String name) throws Exception {
         return Files.createDirectories(root.resolve(name));

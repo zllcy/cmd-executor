@@ -9,13 +9,10 @@ import javax.swing.text.Element;
 import java.awt.Font;
 
 /**
- * 日志区。
- * <p>
- * 用 {@link JTextArea} 而不是 JTextPane：不需要富文本，剥掉 ANSI 转义之后纯文本就够，
+ * 日志区。用 {@link JTextArea} 而不是 JTextPane：剥掉 ANSI 之后纯文本就够，
  * 而 JTextPane 的样式开销在几千行时会很明显。
  *
  * @author zllcy
- * @date 2026-10-11
  */
 final class LogPane extends JScrollPane {
 
@@ -69,10 +66,7 @@ final class LogPane extends JScrollPane {
         return text.replace("\r", "").replaceAll(ANSI_ESCAPE, "");
     }
 
-    /**
-     * 从文档头部删除多余的行。
-     * 不用 setText 重建：那样会丢掉选区、滚动位置，而且每次全量重排。
-     */
+    /** 从文档头部删多余的行。不用 setText 重建：那样会丢选区、丢滚动位置，还得全量重排 */
     private static void trimToMaxLines(Document document) {
         Element root = document.getDefaultRootElement();
         int excess = root.getElementCount() - MAX_LINES;

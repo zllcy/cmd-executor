@@ -6,8 +6,9 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
+ * 按地址挑下载器：按顺序问每个下载器 {@code supports()}，第一个认领的胜出。
+ *
  * @author zllcy
- * @date 2024-05-29 19:48
  */
 public class DownloaderFactory {
 

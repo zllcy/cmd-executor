@@ -35,14 +35,12 @@ import java.util.Properties;
 import java.util.Set;
 
 /**
- * 配置对话框。改的是工作目录下的覆盖文件，不动打进 jar 的那份模板。
+ * 配置对话框。改的是工作目录下的覆盖文件，不动打进 jar 的模板。
  * <p>
- * 显示的是<b>原始值</b>而不是解析后的值。这条很关键：{@code download.dir} 留空时
- * 界面里显示的就是空，而不是显示成解析出来的 {@code ~/Downloads/cmd-executor}——
- * 后者一点保存就把那个路径钉死了，以后 user.home 再变也不跟。
+ * 显示的是<b>原始值</b>而非解析后的值：{@code download.dir} 留空时界面里就显示空，而不是
+ * 解析出来的 {@code ~/Downloads/cmd-executor}——后者一保存就把那个路径钉死了。
  *
  * @author zllcy
- * @date 2026-10-11
  */
 public final class ConfigDialog extends JDialog {
 
@@ -94,11 +92,8 @@ public final class ConfigDialog extends JDialog {
     private static final String[] CHARSET_CHOICES = {"UTF-8", "GBK", "GB18030"};
 
     /**
-     * 只有这几项在文件不存在时才值得提醒。
-     * <p>
-     * cookies 故意不在此列：缺 cookies 本来就是正常情况（配置模板里那份 bilibili 的
-     * 就是明说了不存在的），每次保存都弹一遍只会把用户训练成闭眼点「是」，
-     * 真出事的那次也照点不误。
+     * 只有这几项在文件不存在时才值得提醒。cookies 故意不在此列：缺 cookies 本来就是正常情况
+     * （模板里那份 bilibili 的就是明说了不存在的），每次都弹只会把用户训练成闭眼点「是」。
      */
     private static final Set<String> WARN_IF_MISSING = Set.of(
             "tdl.path", "ytdlp.path", "ytdlp.deno", "ytdlp.ffmpeg");
@@ -148,7 +143,6 @@ public final class ConfigDialog extends JDialog {
         form.setLayout(new BoxLayout(form, BoxLayout.Y_AXIS));
         form.setBorder(BorderFactory.createEmptyBorder(0, 10, 0, 10));
 
-        // 按 ConfigStore 的分组走，键的顺序也由它决定，两处不会各说各话
         for (ConfigStore.Section section : ConfigStore.SECTIONS) {
             JPanel group = new JPanel(new GridBagLayout());
             group.setBorder(BorderFactory.createTitledBorder(section.title()));
@@ -164,6 +158,7 @@ public final class ConfigDialog extends JDialog {
         return form;
     }
 
+    /** 一行三列：0 标签、1 输入控件（吃掉多余宽度）、2 浏览按钮（只有选路径的行才有） */
     private void addRow(JPanel group, Field field, Properties effective, boolean overridden) {
         GridBagConstraints constraints = new GridBagConstraints();
         constraints.insets = new Insets(2, 4, 2, 4);
@@ -178,8 +173,7 @@ public final class ConfigDialog extends JDialog {
         constraints.weightx = 1;
         constraints.fill = GridBagConstraints.HORIZONTAL;
         String value = effective.getProperty(field.key, "");
-        // 建控件和登记必须挨着写。第一版把 charsetBox(value) 抽出去单独建、忘了登记，
-        // 于是 charsetBoxes 永远是空的，点「保存」和「恢复内置默认」都直接空指针
+        // 建控件和登记必须挨着写：漏了登记的话 charsetBoxes 是空的，保存和恢复默认都空指针
         if (field.kind == Kind.CHARSET) {
             JComboBox<String> box = charsetBox(value);
             charsetBoxes.put(field.key, box);
@@ -205,6 +199,11 @@ public final class ConfigDialog extends JDialog {
                 + "<br><font color='gray' size='-2'>" + escapeHtml(field.hint) + "</font></html>");
     }
 
+    /**
+     * 设成可编辑是为了 UTF-8 / GBK / GB18030 之外的合法字符集也能填——列表只是常见值，不是白名单。
+     * <p>
+     * 空值<b>不</b>设选中项：那样框里会显示成列表第一项 UTF-8，一保存就把「留空跟随默认」的项钉死。
+     */
     private JComboBox<String> charsetBox(String value) {
         JComboBox<String> box = new JComboBox<>(CHARSET_CHOICES);
         box.setEditable(true);
@@ -247,8 +246,7 @@ public final class ConfigDialog extends JDialog {
 
         JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         JButton save = button("保存", e -> save());
-        // 回车即保存。getRootPane().setDefaultButton 比在输入框上加 KeyListener 可靠，
-        // 后者在焦点位于「浏览…」按钮上时会失灵
+        // 回车即保存。比在输入框上加 KeyListener 可靠：后者在焦点位于「浏览…」上时会失灵
         getRootPane().setDefaultButton(save);
         right.add(save);
         right.add(button("取消", e -> dispose()));
@@ -264,9 +262,11 @@ public final class ConfigDialog extends JDialog {
         return button;
     }
 
+    /** 把各控件填回内置模板的值。等于「清空覆盖」，不是把模板改掉 */
     private void restoreDefaults() {
         for (Field field : FIELDS) {
             String value = base.getProperty(field.key, "");
+            // 两类控件分在两个 map 里，取时按同一个 key 挨个试。别按 kind 判断——判错了是空指针
             JComboBox<String> box = charsetBoxes.get(field.key);
             if (box != null) {
                 box.setSelectedItem(value);
@@ -325,6 +325,7 @@ public final class ConfigDialog extends JDialog {
         dispose();
     }
 
+    /** 只挑「多半是写错了」的项出来，空值一律放过（留空是关掉这一项的正常写法） */
     private static List<String> validate(Properties edited) {
         List<String> warnings = new ArrayList<>();
         for (Field field : FIELDS) {
@@ -332,6 +333,7 @@ public final class ConfigDialog extends JDialog {
             if (value.isEmpty()) {
                 continue;
             }
+            // 路径类的项里只有 WARN_IF_MISSING 那几个值得提醒，理由见那个常量的注释
             if ((field.kind == Kind.FILE || field.kind == Kind.DIR)
                     && !WARN_IF_MISSING.contains(field.key)) {
                 continue;

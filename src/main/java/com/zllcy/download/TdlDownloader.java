@@ -7,12 +7,12 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Telegram 下载器，调用 tdl。
  *
  * @author zllcy
- * @date 2024-05-29 19:18
  */
 public class TdlDownloader extends AbstractDownloader {
 
@@ -23,8 +23,7 @@ public class TdlDownloader extends AbstractDownloader {
     }
 
     /**
-     * 按主机名精确匹配。
-     * 不用 startsWith("https://t.me")：那样会漏掉 http:// 和无协议头的写法，
+     * 按主机名精确匹配。不用 startsWith("https://t.me")：那样会漏掉 http:// 和无协议头，
      * 又会把 t.me.evil.com 误判成 Telegram。
      */
     @Override
@@ -56,16 +55,16 @@ public class TdlDownloader extends AbstractDownloader {
         return "tdl";
     }
 
-    // progressParser 不覆写：tdl 是 Go 单进程多线程（-t/-l 参数控制内部并发），
-    // 既不派生子进程，也没有任何机器可读的进度输出，界面上只能显示不确定进度条
+    // progressParser 不覆写：tdl 没有任何机器可读的进度输出，界面上只能显示不确定进度条
 
     @Override
     protected Charset charset() {
         return config.tdlCharset();
     }
 
+    // warn 不用：tdl 这边没有 cookies 那一套，拼参数时无话可说
     @Override
-    protected List<String> buildArgs(String url) {
+    protected List<String> buildArgs(String url, Consumer<String> warn) {
         List<String> args = new ArrayList<>();
         args.add("dl");
         args.add("-u");

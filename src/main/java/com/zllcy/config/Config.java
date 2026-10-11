@@ -5,21 +5,20 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
 import java.util.Properties;
+import java.util.function.Consumer;
 
 /**
- * 配置。不可变，只有 getter，构造好之后交给各个 Downloader。
+ * 配置。构造好之后状态不再变，交给各个 Downloader 共用。
  * <p>
- * 只管「怎么解释配置值」，「从哪读、怎么写」全在 {@link ConfigStore}。
- * 加载顺序（后者覆盖前者）：
- * <ol>
- *     <li>classpath 里的 config.properties（打进了 jar，默认值）</li>
- *     <li>工作目录下的 config.properties（可选，界面里改配置写的就是这份）</li>
- * </ol>
- * 注意配置文件里的路径最好写正斜杠，原因见文件内的注释说明。
+ * 只管「怎么解释配置值」，「从哪读、怎么写」全在 {@link ConfigStore}。值来自两处，后者覆盖前者：
+ * classpath 里打进 jar 的模板，加上工作目录下的同名文件（界面里改配置写的就是这份）。
+ * 路径最好写正斜杠，原因见 {@code src/main/resources/config.properties} 开头那段。
  *
  * @author zllcy
- * @date 2026-10-11
  */
 public final class Config {
 
@@ -36,13 +35,14 @@ public final class Config {
     private final String outputTemplate;
     private final Charset ytdlpCharset;
     private final Charset tdlCharset;
+    private final List<String> warnings;
 
     /**
-     * 包内可见而不是 private：自检要拿一份现造的 Properties 直接建 Config，
-     * 验证「存盘 → 读回 → 解释成路径」整条链路，而不是只比 Properties 字面量。
-     * 对外仍然是只能通过 {@link #load()} 拿到实例。
+     * 包内可见而不是 private：自检要拿现造的 Properties 直接建 Config，验证「存盘 → 读回 → 解释成路径」
+     * 整条链路。对外仍然只能通过 {@link #load()} 拿到实例。
      */
     Config(Properties props) {
+        List<String> warnings = new ArrayList<>();
         this.tdlExe = path(props, "tdl.path");
         this.ytdlpExe = path(props, "ytdlp.path");
         this.denoExe = path(props, "ytdlp.deno");
@@ -51,35 +51,43 @@ public final class Config {
         this.bilibiliCookies = path(props, "ytdlp.cookies.bilibili");
         this.proxy = text(props, "proxy.url");
         this.outputTemplate = orDefault(text(props, "output.template"), "%(title)s [%(id)s].%(ext)s");
-        this.ytdlpCharset = charset(props, "ytdlp.charset", DEFAULT_OUTPUT_CHARSET);
-        this.tdlCharset = charset(props, "tdl.charset", DEFAULT_OUTPUT_CHARSET);
+        this.ytdlpCharset = charset(props, "ytdlp.charset", DEFAULT_OUTPUT_CHARSET, warnings);
+        this.tdlCharset = charset(props, "tdl.charset", DEFAULT_OUTPUT_CHARSET, warnings);
         this.outDir = outDir(props);
+        this.warnings = List.copyOf(warnings);
     }
 
     public static Config load() {
         return load(ConfigStore.standard());
     }
 
-    /**
-     * 用指定的 store 加载。
-     * <p>
-     * 界面里注入过 store 的话必须走这个——写死 {@link ConfigStore#standard()} 的话，
-     * 重新加载会绕开注入的那个，读的是工作目录下的文件，注入等于白注。
-     */
+    /** 用指定的 store 加载。界面里注入过 store 就必须走这个，否则重新加载会绕开它读到别处去 */
     public static Config load(ConfigStore store) {
         return new Config(store.effective());
     }
 
     /**
-     * 该站点用哪个 cookies 文件。没有配置、或者文件不存在时返回 null（不带 cookies 继续下载）。
+     * 加载过程中攒下来的问题（目前只有字符集配错这一种）。不在这里打印：Config 既不知道前端是
+     * 命令行还是界面，也不知道自己在哪个线程上被建——谁加载谁负责送到用户看得见的地方。
      */
-    public Path cookieFor(String host) {
+    public List<String> warnings() {
+        return warnings;
+    }
+
+    /**
+     * 该站点用哪个 cookies 文件。没有配置、或者文件不存在时返回 null（不带 cookies 继续下载）。
+     *
+     * @param warn 文件配了却不在时说话的口子。走调用方给的通道而不是自己打印——这个方法是在
+     *             worker 线程上下载途中被调的。<b>不许抛异常</b>：抛上去会被兜成「内部错误」判失败
+     */
+    public Path cookieFor(String host, Consumer<String> warn) {
+        Objects.requireNonNull(warn, "warn");
         Path file = cookiesOf(host);
         if (file == null) {
             return null;
         }
         if (!Files.isRegularFile(file)) {
-            System.out.println("[提示] cookies 文件不存在，本次不带 cookies: " + file);
+            warn.accept("[提示] cookies 文件不存在，本次不带 cookies: " + file);
             return null;
         }
         return file;
@@ -99,9 +107,7 @@ public final class Config {
         return null;
     }
 
-    /**
-     * 按主机名匹配，不用 url.contains(...)——后者会把带 "youtube" 的路径或查询参数也算上。
-     */
+    /** 按主机名匹配，不用 {@code url.contains(...)}——后者会把路径或查询参数里带 "youtube" 的也算上 */
     private static boolean hostMatches(String host, String domain) {
         return host.equals(domain) || host.endsWith("." + domain);
     }
@@ -130,7 +136,7 @@ public final class Config {
         return Paths.get(value).toAbsolutePath().normalize();
     }
 
-    private static Charset charset(Properties props, String key, Charset fallback) {
+    private static Charset charset(Properties props, String key, Charset fallback, List<String> warnings) {
         String value = text(props, key);
         if (value == null || value.isEmpty()) {
             return fallback;
@@ -138,7 +144,8 @@ public final class Config {
         try {
             return Charset.forName(value);
         } catch (IllegalArgumentException e) {
-            System.out.println("[警告] " + key + " 的值 " + value + " 不是有效字符集，改用 " + fallback.name());
+            // 不打印，攒进 warnings 交给加载方（见 warnings() 的说明）
+            warnings.add("[警告] " + key + " 的值 " + value + " 不是有效字符集，改用 " + fallback.name());
             return fallback;
         }
     }

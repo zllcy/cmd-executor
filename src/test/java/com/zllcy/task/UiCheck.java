@@ -14,6 +14,8 @@ import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JFrame;
 import javax.swing.JProgressBar;
+import javax.swing.JTable;
+import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import java.awt.Component;
@@ -29,14 +31,11 @@ import java.util.concurrent.atomic.AtomicReference;
  * 界面结构的自检。
  * <p>
  * 放在 {@code com.zllcy.task} 而不是 {@code com.zllcy.ui}：{@link DownloadTask} 的构造函数和状态迁移
- * 都是包内可见的——只有 {@link DownloadQueue} 能建任务、驱动状态机，这个约束不该为了测试放开。
- * 这个包名是被那两条约束逼出来的，不是按「测什么就放哪个包」选的。
+ * 都是包内可见的——只有 {@link DownloadQueue} 能建任务、驱动状态机，这个约束不为测试放开。
  * <p>
- * 刻意<b>不</b>调用 {@code setVisible(true)}：这里验证的是组件装配、模型取数、渲染器行为，
- * 不是要往你屏幕上弹窗。窗口的实际观感只能靠人眼看。
+ * 刻意<b>不</b>调 {@code setVisible(true)}：验的是组件装配和模型取数，窗口观感只能靠人眼看。
  *
  * @author zllcy
- * @date 2026-10-11
  */
 public final class UiCheck {
 
@@ -51,6 +50,9 @@ public final class UiCheck {
         checkProgressRenderer();
         checkFactorySwap();
         checkConfigDialog();
+        checkConfigWarningsReachLog();
+        checkMarkQueuedResets();
+        checkRetryButton();
         checkFrameBuilds();
 
         System.out.println();
@@ -155,6 +157,74 @@ public final class UiCheck {
                 null, value, false, false, row, TaskTableModel.COLUMN_PROGRESS);
     }
 
+    /**
+     * 重试的字段重置：一次钉死整份契约。直接在任务上调，不起 worker，零抖动——
+     * 起真队列去验这个的话，「重试那一刻还是不是排队中」根本没法断言
+     */
+    private static void checkMarkQueuedResets() {
+        System.out.println("[重试回到排队中]");
+        TaskTableModel model = new TaskTableModel();
+        DownloadTask task = new DownloadTask(1, "https://example.com/f", "yt-dlp");
+        model.add(task);
+
+        task.markRunning();
+        task.requestCancel();
+        task.setProgress(0.453);
+        is("前提：跑着点了取消，显示为「取消中…」", model.getValueAt(0, 3), "取消中…");
+        task.markFailed("找不到可执行文件");
+        is("前提：已失败", task.state(), TaskState.FAILED);
+
+        task.markQueued();
+        is("状态列回到「排队中」而不是「取消中…」", model.getValueAt(0, 3), "排队中");
+        near("进度回到未知（否则进度条停在上一次的位置）", (Double) model.getValueAt(0, 4), -1);
+        is("说明列清空（否则排队中的行还挂着上次的失败原因）", model.getValueAt(0, 5), "");
+        ok("取消标记被清掉", !task.isCancelRequested());
+    }
+
+    /**
+     * 「重试」按钮真的接通了。走的是拒绝路径：刚添加进来的行还在排队中，点重试应当说清为什么没动它。
+     * 全程不点「开始」，所以不会起 worker、不会真的下载。
+     */
+    private static void checkRetryButton() throws Exception {
+        System.out.println("[重试按钮]");
+        Path dir = Files.createTempDirectory("cmd-executor-uicheck-retry");
+        try {
+            // 用临时 store：点「添加」会走到真的下载器工厂，但只问 supports()，不碰可执行文件
+            ConfigStore store = new ConfigStore(dir.resolve("config.properties"));
+            AtomicReference<DownloadFrame> holder = new AtomicReference<>();
+            Throwable buildError = onEdt(() -> holder.set(new DownloadFrame(Config.load(store), store)));
+            ok("构造不抛异常" + (buildError == null ? "" : "：" + buildError), buildError == null);
+            if (buildError != null) {
+                buildError.printStackTrace();
+                return;
+            }
+
+            DownloadFrame frame = holder.get();
+            JTable table = find(frame, JTable.class).get(0);
+            Throwable actionError = onEdt(() -> {
+                inputArea(frame).setText("https://example.com/retry-me");
+                buttonNamed(frame, "添加").doClick();
+                table.setRowSelectionInterval(0, 0);
+                buttonNamed(frame, "重试").doClick();
+            });
+            ok("输入 → 添加 → 选中 → 重试这一串不抛异常"
+                    + (actionError == null ? "" : "：" + actionError), actionError == null);
+
+            // 空转一个事件，把按钮动作触发的 flush 走完
+            onEdt(() -> { });
+
+            is("地址进了表格", table.getModel().getRowCount(), 1);
+            is("被拒绝的行没被改动", table.getModel().getValueAt(0, 3), "排队中");
+            String log = logText(frame);
+            ok("日志里说清了为什么没动" + (log.isEmpty() ? "（日志区是空的）" : ""),
+                    log.contains("没有可重试的任务"));
+
+            onEdt(frame::dispose);
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
     /** 真正建一次窗口，但不显示。能抓住布局、渲染器装配、字段初始化顺序这类错 */
     private static void checkFrameBuilds() throws Exception {
         System.out.println("[窗口装配]");
@@ -186,11 +256,8 @@ public final class UiCheck {
     }
 
     /**
-     * 界面里改完配置，新配置是通过 {@code setFactory()} 生效的。
-     * <p>
-     * 盯的是「换完之后加进来的任务认的是新工厂」——{@link DownloadQueue#add} 在加入那一刻
-     * 就用工厂解析出工具名了，所以这里不起 worker、纯同步就能验。
-     * 真正跑起来之后的行为归 {@code SelfCheck} 管。
+     * 配置通过 {@code setFactory()} 生效。{@link DownloadQueue#add} 在加入那一刻就用工厂解析出工具名，
+     * 所以这里不起 worker、纯同步就能验「换完之后加进来的任务认的是新工厂」。
      */
     private static void checkFactorySwap() {
         System.out.println("[改完配置换工厂]");
@@ -214,15 +281,10 @@ public final class UiCheck {
     private static final String TEMPLATE_PROBE = "%(title)s [%(id)s] 自检.%(ext)s";
 
     /**
-     * 配置对话框：既要能打开不炸，也要真的把配置里的值显示出来。
+     * 对话框既要能打开不炸，也要真的显示出了配置里的值——只数控件个数的话，控件都在但全是空的照样通过。
      * <p>
-     * 两处踩过坑，所以两条都验：
-     * <ul>
-     *     <li>字符集下拉框建了却没登记进 map —— 构造函数一点事没有，非得点一下才空指针</li>
-     *     <li>只数了控件个数、没看内容 —— 控件都在但全是空的，照样数得过去</li>
-     * </ul>
-     * 只有 4 个外部工具路径清空：它们指向本机上可能不存在的文件，非空的话校验会弹模态确认框，
-     * 自检就卡在 EDT 上等人点「是」了。其余项留着原值，正是要验它们显示得对不对。
+     * 只清空 4 个外部工具路径：它们指向本机可能不存在的文件，非空时校验会弹模态确认框，
+     * 自检就卡在 EDT 上等人点「是」。其余项留着原值，正是要验显示得对不对。
      */
     private static void checkConfigDialog() throws Exception {
         System.out.println("[配置对话框]");
@@ -297,6 +359,88 @@ public final class UiCheck {
         } finally {
             deleteRecursively(dir);
         }
+    }
+
+    /**
+     * 配置里的毛病要真的显示到日志区里，不能只躺在 {@code Config.warnings()} 里。盯的是整条投递链：
+     * warnings() → 构造时 post → pending 队列 → EDT 上 flush → 日志区文档，少哪一环都是「配错了但没提示」。
+     */
+    private static void checkConfigWarningsReachLog() throws Exception {
+        System.out.println("[配置警告进日志区]");
+        Path dir = Files.createTempDirectory("cmd-executor-uicheck-warn");
+        try {
+            ConfigStore store = new ConfigStore(dir.resolve("config.properties"));
+            Properties edited = store.base();
+            edited.setProperty("ytdlp.charset", "NOT-A-CHARSET");
+            store.save(edited);
+
+            Config config = Config.load(store);
+            ok("前提：Config 确实攒下了警告" + config.warnings(), !config.warnings().isEmpty());
+
+            AtomicReference<DownloadFrame> holder = new AtomicReference<>();
+            AtomicReference<Throwable> error = new AtomicReference<>();
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    // 构造期就会 post，所以这一段跑完，冲刷还排在 EDT 队列里没执行
+                    holder.set(new DownloadFrame(config, store));
+                } catch (Throwable t) {
+                    error.set(t);
+                }
+            });
+            ok("构造不抛异常" + (error.get() == null ? "" : "：" + error.get()), error.get() == null);
+            if (error.get() != null) {
+                error.get().printStackTrace();
+                return;
+            }
+
+            // 空转一个事件，把排在后面的那次 flush 走完（invokeAndWait 按队列顺序执行）
+            SwingUtilities.invokeAndWait(() -> { });
+
+            String log = logText(holder.get());
+            ok("日志区里出现了这条警告" + (log.isEmpty() ? "（日志区是空的）" : "") ,
+                    log.contains("ytdlp.charset"));
+
+            SwingUtilities.invokeAndWait(holder.get()::dispose);
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    /** 在 EDT 上跑一段并把异常收回来。Swing 里抛出来的东西经常没人接，不主动收就成了静默失败 */
+    private static Throwable onEdt(Runnable action) {
+        AtomicReference<Throwable> error = new AtomicReference<>();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    action.run();
+                } catch (Throwable t) {
+                    error.set(t);
+                }
+            });
+        } catch (Exception e) {
+            error.set(e);
+        }
+        return error.get();
+    }
+
+    /** 粘地址的输入框：窗口里唯一可编辑的那个 JTextArea */
+    private static JTextArea inputArea(DownloadFrame frame) {
+        for (JTextArea area : find(frame, JTextArea.class)) {
+            if (area.isEditable()) {
+                return area;
+            }
+        }
+        throw new IllegalStateException("窗口里没找到可编辑的输入框");
+    }
+
+    /** 日志区的文本。窗口里那个不可编辑的 JTextArea 就是它，可编辑的是粘地址的输入框 */
+    private static String logText(DownloadFrame frame) {
+        for (JTextArea area : find(frame, JTextArea.class)) {
+            if (!area.isEditable()) {
+                return area.getText();
+            }
+        }
+        return "";
     }
 
     /** 字段值和配置不一致的那些键，一致则为空列表 */

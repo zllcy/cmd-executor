@@ -7,12 +7,12 @@ import java.nio.charset.Charset;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * 通用站点下载器，调用 yt-dlp。tdl 处理不了的都落到这里。
  *
  * @author zllcy
- * @date 2024-05-29 19:19
  */
 public class YtdlpDownloader extends AbstractDownloader {
 
@@ -52,12 +52,11 @@ public class YtdlpDownloader extends AbstractDownloader {
     }
 
     @Override
-    protected List<String> buildArgs(String url) {
+    protected List<String> buildArgs(String url, Consumer<String> warn) {
         List<String> args = new ArrayList<>();
 
-        // 输出编码交给配置里那一项统一驱动：yt-dlp 往管道写时默认用系统 ANSI 代码页
-        // （简体中文 = GBK），而 tdl 写的是 UTF-8。指定成和 Java 端解码一样的字符集，
-        // 两边就不会对不上；要回退成 GBK 也只改配置，不用动代码。
+        // 输出编码交给配置统一驱动：yt-dlp 默认按系统 ANSI 代码页往管道写（简体中文 = GBK），
+        // 指定成和 Java 端解码一样的字符集，两边就不会对不上；要回退成 GBK 也只改配置
         args.add("--encoding");
         args.add(config.ytdlpCharset().name());
 
@@ -70,8 +69,8 @@ public class YtdlpDownloader extends AbstractDownloader {
         opt(args, "--ffmpeg-location", config.ffmpegDir());
         opt(args, "--proxy", config.proxy());
         // 站点不匹配、或 cookies 文件不存在时都不会加这个参数——
-        // 裸的 --cookies 会让 yt-dlp 直接报错中止
-        opt(args, "--cookies", config.cookieFor(Urls.hostOf(url)));
+        // 裸的 --cookies 会让 yt-dlp 直接报错中止（文件不在时 cookieFor 会通过 warn 说一声）
+        opt(args, "--cookies", config.cookieFor(Urls.hostOf(url), warn));
 
         // bv*+ba/b 而不是 bestvideo+bestaudio：后者要求站点有独立的音视频流，
         // 只有单文件格式的站点会直接报 Requested format is not available

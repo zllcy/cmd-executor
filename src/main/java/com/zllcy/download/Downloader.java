@@ -7,7 +7,6 @@ import com.zllcy.process.CommandResult;
  * 下载策略。
  *
  * @author zllcy
- * @date 2024-05-29 19:17
  */
 public interface Downloader {
 
@@ -17,10 +16,6 @@ public interface Downloader {
     /** 我能不能处理这个地址 */
     boolean supports(String url);
 
-    /**
-     * 执行下载。
-     *
-     * @param listener 输出与生命周期回调。命令行模式传 {@link CommandListener#CONSOLE}
-     */
+    /** 执行下载。listener 传输出与生命周期回调，命令行模式用 {@link CommandListener#CONSOLE} */
     CommandResult download(String url, CommandListener listener);
 }

@@ -13,10 +13,11 @@ import java.util.Deque;
 import java.util.List;
 
 /**
- * 执行外部命令，把子进程输出实时转发到控制台。
+ * 执行外部命令，把子进程输出实时转发给调用方给的 {@link CommandListener}。
+ * <p>
+ * 这一层不认识「控制台」和「日志区」——输出到哪由调用方决定。
  *
  * @author zllcy
- * @date 2024-05-29 19:29
  */
 public final class CmdExecutorUtil {
 
@@ -26,19 +27,16 @@ public final class CmdExecutorUtil {
     private CmdExecutorUtil() {
     }
 
-    /**
-     * 执行命令，输出打到控制台。进程起不来时返回 notLaunched 结果，而不是抛异常。
-     */
+    /** 输出打到控制台。进程起不来时返回 notLaunched 结果，而不是抛异常 */
     public static CommandResult execute(List<String> command, Charset charset) {
         return execute(command, charset, CommandListener.CONSOLE);
     }
 
     /**
-     * 执行命令。进程起不来时返回 notLaunched 结果，而不是抛异常。
+     * 进程起不来时返回 notLaunched 结果，而不是抛异常。
      *
      * @param command  命令与参数，第一个元素是可执行文件路径
-     * @param charset  子进程输出的解码字符集。yt-dlp 和 tdl 输出编码不同，
-     *                 不能图省事用平台默认字符集，见 config.properties
+     * @param charset  子进程输出的解码字符集。yt-dlp 和 tdl 输出编码不同，不能图省事用平台默认
      * @param listener 输出与生命周期回调
      */
     public static CommandResult execute(List<String> command, Charset charset, CommandListener listener) {
@@ -88,13 +86,9 @@ public final class CmdExecutorUtil {
     /**
      * 强杀进程及其全部后代。取消下载用。
      * <p>
-     * <b>顺序不能反</b>：父进程一死，它的子进程会被 Windows 改挂到别的父节点上，
-     * {@code descendants()} 就再也找不到了，所以必须先杀后代。
-     * <p>
-     * <b>也不能只杀父进程</b>：后代继承了子进程 stdout 管道的写端，只要还有一个后代活着，
-     * 上面那个 {@code readLine()} 就读不到 EOF。实测父进程被 destroyForcibly 之后，
-     * 读循环又继续阻塞了 5.5 秒直到孙进程自己退出——换成 ffmpeg 合并大文件就是好几分钟，
-     * 表现为任务永远停在「下载中」，后面排队的全不动。
+     * <b>顺序不能反</b>：父进程一死，它的子进程会被 Windows 改挂到别的父节点上，{@code descendants()}
+     * 就再也找不到了。只杀父进程也不行：后代继承了 stdout 管道的写端，只要还有一个活着，
+     * {@code readLine()} 就读不到 EOF——实测又阻塞了 5.5 秒，换成 ffmpeg 合并就是好几分钟。
      */
     public static void killTree(Process process) {
         // 进程已经退出时不能再动手：Windows 会回收 PID，可能已经分配给别人了
@@ -105,17 +99,12 @@ public final class CmdExecutorUtil {
         process.destroyForcibly();
     }
 
-    /**
-     * 只对「看起来像路径」的值做存在性预检。
-     * 裸命令名（比如 tdl）留给 ProcessBuilder 去 PATH 里找，不能误判成文件不存在。
-     */
+    /** 只对「看起来像路径」的值做存在性预检。裸命令名（比如 tdl）留给 ProcessBuilder 去 PATH 里找 */
     private static boolean looksLikePath(Path path) {
         return path.isAbsolute() || path.getNameCount() > 1;
     }
 
-    /**
-     * 把 "CreateProcess error=2, 系统找不到指定的文件。" 这类信息换成人话。
-     */
+    /** 把 "CreateProcess error=2, 系统找不到指定的文件。" 这类信息换成人话 */
     private static String describeLaunchFailure(IOException e, Path executable) {
         String message = String.valueOf(e.getMessage());
         if (message.contains("error=2")) {

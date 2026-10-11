@@ -34,9 +34,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 主窗口：上面粘地址，中间任务列表，下面输出。
+ * <p>
+ * 全窗口只有一条跨线程主线：<b>后台线程（worker、下载器回调）只往 {@link #pending} 里塞事件，
+ * EDT 上由 {@link #flush()} 整批取走</b>。界面组件只在这一步动，别处碰都算错。
  *
  * @author zllcy
- * @date 2026-10-11
  */
 public final class DownloadFrame extends JFrame {
 
@@ -59,9 +61,8 @@ public final class DownloadFrame extends JFrame {
     private final JTextArea input = new JTextArea(3, 60);
     private final JLabel statusLabel = new JLabel();
 
-    // —— 事件批处理 ——
-    // 后台线程只管往 pending 里塞，EDT 上一次 drain 掉一整批。
-    // 这样 EDT 队列里永远最多只有一个待执行的 flush，不会被「每行一次 invokeLater」打爆。
+    // —— 事件批处理：投递口 ——
+    // 攒成一批再唤醒 EDT：否则「每行一次 invokeLater」会把事件队列打爆
     private final BlockingQueue<Object> pending = new LinkedBlockingQueue<>();
     private final AtomicBoolean flushScheduled = new AtomicBoolean();
 
@@ -86,8 +87,7 @@ public final class DownloadFrame extends JFrame {
     private JSplitPane splitPane;
 
     /**
-     * JProgressBar 的不确定（跑马灯）动画靠组件自身重绘驱动，
-     * 而它在这里是渲染器——只是个「印章」，不在屏幕上，动画不会自己走。
+     * 跑马灯动画靠组件自身重绘驱动，而它在这里只是渲染器拿的「印章」，不在屏幕上，动画不会自己走。
      * 所以有任务拿不到百分比时，得由外部定时重绘表格把它推起来。
      */
     private final Timer repaintTimer = new Timer(100, e -> {
@@ -107,6 +107,7 @@ public final class DownloadFrame extends JFrame {
         super("cmd-executor 下载器");
         this.store = store;
         queue = new DownloadQueue(new DownloaderFactory(config), sink);
+        reportConfigWarnings(config);
 
         // 不直接 EXIT_ON_CLOSE：那样 Windows 上没有父死子亡，yt-dlp/ffmpeg 会变成孤儿继续跑。
         // 也不用 DISPOSE_ON_CLOSE：窗口没了但 worker 还活着，JVM 不退出，用户以为关了其实还在偷偷下。
@@ -146,6 +147,7 @@ public final class DownloadFrame extends JFrame {
         buttons.add(button("添加", e -> addTasks()));
         buttons.add(button("开始", e -> startQueue()));
         buttons.add(button("取消选中", e -> cancelSelected()));
+        buttons.add(button("重试", e -> retrySelected()));
         buttons.add(button("全部取消", e -> cancelAll()));
         buttons.add(button("配置", e -> openConfig()));
 
@@ -162,6 +164,8 @@ public final class DownloadFrame extends JFrame {
         table.getColumnModel().getColumn(TaskTableModel.COLUMN_PROGRESS)
                 .setCellRenderer(new TaskTableModel.ProgressRenderer(model));
 
+        // 列宽按内容给：地址最宽，工具/状态是短词，说明列留给失败原因。
+        // AUTO_RESIZE_LAST_COLUMN 让说明列吃掉窗口拉宽多出来的部分，地址列跟着变宽没意义
         TableColumnModel columns = table.getColumnModel();
         columns.getColumn(0).setPreferredWidth(40);
         columns.getColumn(1).setPreferredWidth(460);
@@ -246,6 +250,33 @@ public final class DownloadFrame extends JFrame {
         }
     }
 
+    /**
+     * 成功和跳过的个数都要报：只报成功的个数的话，选中一个「下载中」的行点下去什么动静都没有，
+     * 看着像按钮坏了
+     */
+    private void retrySelected() {
+        int[] rows = table.getSelectedRows();
+        if (rows.length == 0) {
+            post("先在列表里选中要重试的任务");
+            return;
+        }
+        int retried = 0;
+        for (int row : rows) {
+            DownloadTask task = model.taskAt(row);
+            if (task != null && queue.retry(task)) {
+                retried++;
+            }
+        }
+        int skipped = rows.length - retried;
+        if (retried == 0) {
+            post("没有可重试的任务：只有已失败和已取消的能重试");
+            return;
+        }
+        post("已重新排队 " + retried + " 个任务"
+                + (skipped > 0 ? "，跳过 " + skipped + " 个（只有已失败和已取消的能重试）" : "")
+                + (queue.isStarted() ? "" : "，点「开始」开跑"));
+    }
+
     private void cancelAll() {
         int count = queue.cancelAll();
         post(count > 0 ? "已取消 " + count + " 个任务" : "没有可取消的任务");
@@ -261,16 +292,28 @@ public final class DownloadFrame extends JFrame {
 
         Config config;
         try {
-            // 特意重新读一遍文件而不是在内存里拼：Config 是不可变的，
-            // 每处都从文件重新解释一遍，就不会出现「界面显示的」和「实际生效的」两份状态。
-            // 走 store 而不是 Config.load()：注入过 store 的话不能绕开它
+            // 特意重新读一遍文件而不是在内存里拼：Config 是不可变的，每处都从文件重新解释一遍，
+            // 就不会出现「界面显示的」和「实际生效的」两份状态。走 store 是为了不绕开注入的那个
             config = Config.load(store);
         } catch (RuntimeException e) {
             post("配置已经写进文件了，但重新加载失败：" + e.getMessage());
             return;
         }
         queue.setFactory(new DownloaderFactory(config));
+        // 顺序：先报问题再说结论。反过来的话「已生效」和紧跟其后的警告看着像两件事
+        // （重新解释一遍配置确实可能带出新的问题，比如刚把字符集手打成了不存在的名字）
+        reportConfigWarnings(config);
         post("配置已生效。正在下载的任务不受影响，排在后面的任务会用新配置");
+    }
+
+    /**
+     * 把 {@link Config#warnings()} 送到日志区。{@code Config} 自己不打印——它不知道前端是谁、
+     * 也不知道自己在哪个线程上，由这里代劳。走普通日志那条路，积压过多时同样会被丢。
+     */
+    private void reportConfigWarnings(Config config) {
+        for (String warning : config.warnings()) {
+            post(warning);
+        }
     }
 
     private void exit() {
@@ -287,7 +330,7 @@ public final class DownloadFrame extends JFrame {
         System.exit(0);
     }
 
-    // —— 事件批处理 ——
+    // —— 事件批处理：冲刷 ——
 
     /** 任意线程可调。日志行进队列，状态事件是 {@link #ROW_CHANGED} */
     private void post(Object event) {
@@ -362,6 +405,8 @@ public final class DownloadFrame extends JFrame {
                     failed++;
                     break;
                 default:
+                    // 兜底的这一支是 CANCELED。五个状态各自在这里露面，
+                    // 将来加状态时这一行会当场把新状态算进「已取消」，别删
                     canceled++;
                     break;
             }
