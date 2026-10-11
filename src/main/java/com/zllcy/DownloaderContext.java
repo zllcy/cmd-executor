@@ -12,7 +12,7 @@ public class DownloaderContext {
         this.downloader = downloader;
     }
 
-    public int download(String url) throws Exception {
+    public CommandResult download(String url) {
         return downloader.download(url);
     }
 }

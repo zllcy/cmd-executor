@@ -9,12 +9,20 @@
     <version>1.0</version>
 
     <properties>
+        <!-- 源码里有中文字面量。不显式声明的话会按平台默认编码（中文 Windows = GBK）解码，
+             在 IDEA 里没事（IDEA 按文件编码编译），但真跑 mvn package 打出的中文是乱码 -->
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.source>8</maven.compiler.source>
         <maven.compiler.target>8</maven.compiler.target>
     </properties>
 
     <build>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.11.0</version>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>

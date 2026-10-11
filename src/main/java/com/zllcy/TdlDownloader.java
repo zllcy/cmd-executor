@@ -1,25 +1,67 @@
 package com.zllcy;
 
+import java.nio.charset.Charset;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
+ * Telegram 下载器，调用 tdl。
+ *
  * @author zllcy
  * @date 2024-05-29 19:18
  */
-public class TdlDownloader implements Downloader{
+public class TdlDownloader extends AbstractDownloader {
+
+    private static final List<String> HOSTS = Arrays.asList("t.me", "telegram.me");
+
+    public TdlDownloader(Config config) {
+        super(config);
+    }
+
+    /**
+     * 按主机名精确匹配。
+     * 不用 startsWith("https://t.me")：那样会漏掉 http:// 和无协议头的写法，
+     * 又会把 t.me.evil.com 误判成 Telegram。
+     */
+    @Override
+    public boolean supports(String url) {
+        String host = Urls.hostOf(url);
+        if (host == null) {
+            return false;
+        }
+        for (String domain : HOSTS) {
+            if (host.equals(domain) || host.endsWith("." + domain)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     @Override
-    public int download(String url) throws Exception {
-        List<String> command = new ArrayList<>();
-        command.add("tdl");
-        command.add("dl");
-        command.add("-n");
-        command.add("quickstart");
-        command.add("-u");
-        command.add(url);
-        command.add("--proxy");
-        command.add(Constants.PROXY_URL);
-        return CmdExecutorUtil.ExecuteCommand(command);
+    protected Path executable() {
+        return config.tdlExe();
+    }
+
+    @Override
+    protected String executableKey() {
+        return "tdl.path";
+    }
+
+    @Override
+    protected Charset charset() {
+        return config.tdlCharset();
+    }
+
+    @Override
+    protected List<String> buildArgs(String url) {
+        List<String> args = new ArrayList<>();
+        args.add("dl");
+        args.add("-u");
+        // tdl 需要带协议头的完整链接，补一下（URL 已经是完整的就不动）
+        args.add(Urls.normalize(url));
+        opt(args, "--proxy", config.proxy());
+        return args;
     }
 }

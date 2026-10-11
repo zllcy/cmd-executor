@@ -1,0 +1,9 @@
+target/
+out/
+.idea/
+*.iml
+*.log
+
+# 开头的斜杠要紧：只忽略根目录那份用来覆盖的配置，
+# 不能忽略 src/main/resources/config.properties 这个默认模板
+/config.properties
