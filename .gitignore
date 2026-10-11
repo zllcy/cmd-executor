@@ -7,3 +7,9 @@ out/
 # 开头的斜杠要紧：只忽略根目录那份用来覆盖的配置，
 # 不能忽略 src/main/resources/config.properties 这个默认模板
 /config.properties
+
+# 上传框落下的两类文件都在程序启动目录（跑起来就是仓库根）里，整目录忽略：
+# bin/ 里是可执行文件，几十 MB 一个，进版本库只会把仓库撑爆；
+# cookies/ 里是登录态凭据，混进 git add . 就等于泄露。
+/bin/
+/cookies/

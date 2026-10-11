@@ -2,6 +2,7 @@ package com.zllcy.task;
 
 import com.zllcy.config.Config;
 import com.zllcy.config.ConfigStore;
+import com.zllcy.config.ManagedFiles;
 import com.zllcy.download.Downloader;
 import com.zllcy.download.DownloaderFactory;
 import com.zllcy.process.CommandListener;
@@ -12,19 +13,31 @@ import com.zllcy.ui.TaskTableModel;
 
 import javax.swing.JButton;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JFrame;
+import javax.swing.JLabel;
 import javax.swing.JProgressBar;
 import javax.swing.JTable;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
+import javax.swing.TransferHandler;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.GridBagLayout;
+import java.awt.datatransfer.Clipboard;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.Transferable;
+import java.awt.datatransfer.UnsupportedFlavorException;
+import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -50,6 +63,7 @@ public final class UiCheck {
         checkProgressRenderer();
         checkFactorySwap();
         checkConfigDialog();
+        checkDropTargets();
         checkConfigWarningsReachLog();
         checkMarkQueuedResets();
         checkRetryButton();
@@ -270,12 +284,19 @@ public final class UiCheck {
         is("已经加进来的任务不被追溯改动", earlier.tool(), "旧工具");
     }
 
-    /** 对话框里 9 个文本框的排列顺序，就是 FIELDS 里非 CHARSET 那几项的顺序 */
+    /** 对话框里 3 个文本框的排列顺序，就是 FIELDS 里既不受管也不是 CHARSET 的那几项（受管行整块是上传框） */
     private static final String[] TEXT_KEYS = {
-            "tdl.path", "ytdlp.path", "ytdlp.deno", "ytdlp.ffmpeg",
             "proxy.url", "download.dir", "output.template",
-            "ytdlp.cookies.youtube", "ytdlp.cookies.bilibili",
     };
+
+    /**
+     * 6 行受管项：三个可执行文件 + 两份 cookies + ffmpeg 目录，整块都是上传框。
+     * ffmpeg 那行特殊：目标是个目录，一次要装两个文件，界面上的类型放行和多文件手势自检盖不到
+     * （真拖拽构造不出来，见 {@link #checkDropTargets}）
+     */
+    private static final List<String> MANAGED_KEYS = List.of(
+            "tdl.path", "ytdlp.path", "ytdlp.deno",
+            "ytdlp.cookies.youtube", "ytdlp.cookies.bilibili", "ytdlp.ffmpeg");
 
     private static final String PROXY_PROBE = "socks5://自检:1080";
     private static final String TEMPLATE_PROBE = "%(title)s [%(id)s] 自检.%(ext)s";
@@ -283,8 +304,10 @@ public final class UiCheck {
     /**
      * 对话框既要能打开不炸，也要真的显示出了配置里的值——只数控件个数的话，控件都在但全是空的照样通过。
      * <p>
-     * 只清空 4 个外部工具路径：它们指向本机可能不存在的文件，非空时校验会弹模态确认框，
-     * 自检就卡在 EDT 上等人点「是」。其余项留着原值，正是要验显示得对不对。
+     * tdl.path 特意配成一个不存在的文件：受管行要显示成空（用户一眼看出这项还没传），而保存时
+     * 配置里的值必须原样写回——「显示规则只影响显示」这条就靠它钉住。其余几行跟着本机
+     * bin/、cookies/ 里有没有文件走，期望值由 {@link #boxDisplay} 用同一套规则算出来，
+     * 所以这台机器传没传过都跑得出同样的结论。
      */
     private static void checkConfigDialog() throws Exception {
         System.out.println("[配置对话框]");
@@ -292,9 +315,8 @@ public final class UiCheck {
         try {
             ConfigStore store = new ConfigStore(dir.resolve("config.properties"));
             Properties edited = store.base();
-            for (String key : List.of("tdl.path", "ytdlp.path", "ytdlp.deno", "ytdlp.ffmpeg")) {
-                edited.setProperty(key, "");
-            }
+            String missingProgram = dir.resolve("没传过来的.exe").toString();
+            edited.setProperty("tdl.path", missingProgram);
             edited.setProperty("proxy.url", PROXY_PROBE);
             edited.setProperty("output.template", TEMPLATE_PROBE);
             store.save(edited);
@@ -318,10 +340,23 @@ public final class UiCheck {
             ConfigDialog dialog = holder.get();
             List<JTextField> fields = find(dialog, JTextField.class);
             List<JComboBox> boxes = find(dialog, JComboBox.class);
-            is("字段控件齐了（9 个文本框 + 2 个下拉框）", fields.size() + boxes.size(), 11);
+            is("字段控件齐了（3 个文本框 + 2 个下拉框；6 行受管项是上传框）",
+                    fields.size() + boxes.size(), 5);
 
             ok("文本框显示的就是配置里的值" + shownMismatch(fields, effective),
                     mismatches(fields, effective).isEmpty());
+
+            // 6 行受管项整块是上传框：点它开的文件框是模态的，自动点不了（和「浏览…」一个待遇），
+            // 这里钉的是「不是输入框、显示着配置里的值或提示语、两个链接按钮在」
+            for (String key : MANAGED_KEYS) {
+                JComponent box = controlInRowOf(labelFor(dialog, key));
+                ok(key + " 行是上传框，不是输入框", !(box instanceof JTextField));
+                is("上传框显示的就是配置里的值或提示语（" + key + "）",
+                        boxText(box), boxDisplay(key, effective));
+                ok("上传框里有「重新选择」和「清除」",
+                        buttonsNamed(box, "重新选择").size() == 1
+                                && buttonsNamed(box, "清除").size() == 1);
+            }
             ok("字符集下拉框显示的是配置里的值",
                     boxes.size() == 2
                             && "UTF-8".equals(effective.getProperty("ytdlp.charset"))
@@ -342,6 +377,10 @@ public final class UiCheck {
             ok("保存后回报已保存", dialog.saved());
             // 走一趟「界面读值 → 存盘 → 再读回」的闭环：控件里显示的确实是能存下去的值
             is("界面里的值原样存进了文件", store.effective().getProperty("proxy.url"), PROXY_PROBE);
+            // tdl.path 那行刚才显示的是空（目标不在），但保存写回去的还是配置里的原值——
+            // 显示规则只影响显示，不是「看不见就当没配」
+            is("显示成空的那一行，保存仍写回原值",
+                    store.effective().getProperty("tdl.path"), missingProgram);
 
             // 另一个空指针点是它。对话框这时已经 dispose 了，但按钮和监听器还活着，
             // 照样能点——恢复默认只动控件，不碰窗口
@@ -357,6 +396,128 @@ public final class UiCheck {
                             + (restoreError.get() == null ? "" : "：" + restoreError.get()),
                     restoreError.get() == null);
         } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    /**
+     * 文件落到行里。灌进去的传输只有「粘贴」那种形状：公开的 {@code TransferSupport} 构造器造出来的
+     * {@code isDrop()} 恒为 false，真拖放事件离不开原生 peer，构造不出来。文件/目录行上两种形状走同一条路，
+     * 所以下面钉的就是真拖放也走的分支。钉不了、只能人眼的三处：真 OS 拖拽本身、会弹模态框的拒绝路径
+     * （一次多个、类型不对），还有受管行的复制——它只认真拖拽，这里能钉的只是「粘贴形状不认」。
+     * <p>
+     * ffmpeg 那一行的两处放宽（目录型对「文件/文件夹」两种形状都收、收到多个文件也照收）同样只能人眼验：
+     * 它们都在真拖拽那条路上，粘贴形状压根走不到——上面那几条「不认」的断言对它照样成立，别以为盖到了。
+     */
+    private static void checkDropTargets() throws Exception {
+        System.out.println("[拖拽接收文件]");
+        Path dir = Files.createTempDirectory("cmd-executor-uicheck-drop");
+        AtomicReference<ConfigDialog> holder = new AtomicReference<>();
+        try {
+            ConfigStore store = new ConfigStore(dir.resolve("config.properties"));
+            Throwable error = onEdt(() -> holder.set(new ConfigDialog(null, store)));
+            ok("构造不抛异常" + (error == null ? "" : "：" + error), error == null);
+            if (error != null) {
+                error.printStackTrace();
+                return;
+            }
+            ConfigDialog dialog = holder.get();
+
+            Path file = Files.writeString(dir.resolve("送进来的.txt"), "送进来的内容");
+            Path folder = Files.createDirectory(dir.resolve("送进来的目录"));
+
+            // 带输入框的路径行只剩下载目录这一行（可执行文件、cookies、ffmpeg 都整块是上传框了），
+            // 拿它当代表：送一次文件夹列表，路径填进输入框（「浏览…」的效果），源目录不挪窝
+            JLabel dirLabel = labelFor(dialog, "download.dir");
+            JTextField downloadDir = textFieldInRowOf(dirLabel);
+            ok("目录行的输入框接了文件列表", acceptsFiles(downloadDir, folder));
+            ok("目录送进输入框，认了", receive(downloadDir, fileList(folder.toFile())));
+            is("送进来的目录路径填进了输入框", downloadDir.getText(), plainPath(folder));
+            ok("源目录没被挪动（只填路径，不搬文件）", Files.isDirectory(folder));
+
+            // 行里每个控件都是同一个接收器：清空后往同行的标签上送，一样填上
+            onEdt(() -> downloadDir.setText(""));
+            ok("往那一行的标签上送，也认", receive(dirLabel, fileList(folder.toFile())));
+            is("从标签上送进来一样填进输入框", downloadDir.getText(), plainPath(folder));
+
+            // 类型不对就拒绝（认不认是在 importData 里按种类定的，canImport 只看 flavor）。
+            // 粘贴形状不弹拒绝框——那个框只对真拖拽弹，弹了这里就永远等下去，所以能直接断言
+            String beforeRefuse = downloadDir.getText();
+            ok("目录行对文件不认，输入框也不动",
+                    !receive(downloadDir, fileList(file.toFile()))
+                            && beforeRefuse.equals(downloadDir.getText()));
+
+            // 按钮也在行里，接线一个都不能漏（受管行没有「浏览…」，整块是上传框）
+            List<JButton> browses = buttonsNamed(dialog, "浏览…");
+            is("只剩下载目录一行有「浏览…」", browses.size(), 1);
+            ok("每个「浏览…」都接了文件列表", browses.stream().allMatch(button -> acceptsFiles(button, file)));
+            is("「上传…」按钮换成上传框了", buttonsNamed(dialog, "上传…").size(), 0);
+
+            for (String key : MANAGED_KEYS) {
+                JLabel label = labelFor(dialog, key);
+                JComponent box = controlInRowOf(label);
+                ok(key + " 行是上传框，不是输入框", !(box instanceof JTextField));
+                ok(key + " 行的标签和上传框都接了文件列表",
+                        acceptsFiles(label, file) && acceptsFiles(box, file));
+                ok(key + " 行的上传框里有「重新选择」和「清除」",
+                        buttonsNamed(box, "重新选择").size() == 1
+                                && buttonsNamed(box, "清除").size() == 1);
+
+                // 点「清除」清成空，当闸门的对照组：这一行的复制只认真拖拽，粘贴形状（isDrop=false）
+                // 进来必须原封不动，否则剪贴板里放着文件时误按一下 Ctrl+V 就把 bin/ 或 cookies/ 里那份换了。
+                // 闸门要是被拆掉，这里会先撞上那个确认框——自检是挂住，不是干净地失败
+                onEdt(() -> buttonIn(box, "清除").doClick());
+                String emptied = boxText(box);
+                ok(key + " 行点「清除」后框里回到提示语", emptied != null && emptied.contains("拖到这里"));
+
+                Path target = Paths.get(ManagedFiles.of(key).path());
+                // 存在性用 exists 而不是 isRegularFile：ffmpeg 那行的目标是目录
+                if (Files.exists(target)) {
+                    // 拿这一行自己的目标当被送进来的那个——源就是目标时 ManagedFiles.install 直接返回
+                    //（目录型是逐个文件短路），闸门万一破了也不会真写盘，但框里的值会被改成受管路径，断在这儿
+                    ok(key + " 行对粘贴形状不认，框里原封不动",
+                            !receive(box, fileList(target.toFile())) && emptied.equals(boxText(box)));
+                } else {
+                    System.out.println("  ----  程序目录里没有 " + target + "，跳过这一行的「粘贴形状不认」");
+                }
+            }
+
+            // 一次送多个：不认，而且不能弹模态框——拒绝框只对真拖拽弹，弹了这里就永远等下去
+            ok("一次送两个目录不认，输入框也不动",
+                    !receive(downloadDir, fileList(folder.toFile(), folder.toFile()))
+                            && plainPath(folder).equals(downloadDir.getText()));
+
+            // 文本行不接：送了也没反应
+            JTextField proxy = textFieldInRowOf(labelFor(dialog, "proxy.url"));
+            String before = proxy.getText();
+            ok("普通文本行对文件没反应",
+                    !acceptsFiles(proxy, file) && !receive(proxy, fileList(file.toFile()))
+                            && before.equals(proxy.getText()));
+
+            // 文本框的 Ctrl+C / Ctrl+V 走的是同一个处理器，转发写漏了这里就会死。
+            // 用本地 Clipboard 验，不碰系统剪贴板；复制到另一个输入框上粘，避开文本框处理器内部的同一控件短路
+            JTextField template = textFieldInRowOf(labelFor(dialog, "output.template"));
+            onEdt(() -> {
+                template.setText("前面选中后面");
+                template.setSelectionStart(2);
+                template.setSelectionEnd(4);
+            });
+            Clipboard clipboard = new Clipboard("自检");
+            Throwable copyError = onEdt(() -> template.getTransferHandler()
+                    .exportToClipboard(template, clipboard, TransferHandler.COPY));
+            ok("Ctrl+C 复制不抛异常" + (copyError == null ? "" : "：" + copyError), copyError == null);
+            is("剪贴板里正好是选中的那段（说明转发给了文本框原来的处理器）",
+                    clipboardText(clipboard), "选中");
+
+            onEdt(() -> downloadDir.setText(""));
+            ok("粘进来的字进了输入框（转发给了文本框原来的处理器）",
+                    receive(downloadDir, stringFlavor("粘进来的"))
+                            && "粘进来的".equals(downloadDir.getText()));
+        } finally {
+            // 必须还回去：ConfigDialog 构造里 pack() 过，是可显示窗口，不 dispose 这个 JVM 到点也不会退（自检就挂那儿了）
+            if (holder.get() != null) {
+                SwingUtilities.invokeAndWait(holder.get()::dispose);
+            }
             deleteRecursively(dir);
         }
     }
@@ -484,6 +645,147 @@ public final class UiCheck {
             if (child instanceof Container && !(child instanceof JComboBox)) {
                 collect((Container) child, type, found);
             }
+        }
+    }
+
+    private static List<JButton> buttonsNamed(Container root, String text) {
+        List<JButton> found = new ArrayList<>();
+        for (JButton button : find(root, JButton.class)) {
+            if (text.equals(button.getText())) {
+                found.add(button);
+            }
+        }
+        return found;
+    }
+
+    /** 按配置键找那一行的标签：标签里就印着键名 */
+    private static JLabel labelFor(Container dialog, String key) {
+        for (JLabel label : find(dialog, JLabel.class)) {
+            if (label.getText().contains(">" + key + "<")) {
+                return label;
+            }
+        }
+        throw new IllegalStateException("对话框里没找到「" + key + "」那一行");
+    }
+
+    /**
+     * 标签那一行里 gridx=1 的控件：普通行是输入框，受管行是上传框。
+     * 从标签往下数，撞到下一行的标签（gridx 回到 0）就算这一行没有
+     */
+    private static JComponent controlInRowOf(JLabel label) {
+        Container group = label.getParent();
+        GridBagLayout layout = (GridBagLayout) group.getLayout();
+        List<Component> children = List.of(group.getComponents());
+        for (int i = children.indexOf(label) + 1; i < children.size(); i++) {
+            Component next = children.get(i);
+            if (layout.getConstraints(next).gridx == 0) {
+                break;
+            }
+            if (next instanceof JComponent && layout.getConstraints(next).gridx == 1) {
+                return (JComponent) next;
+            }
+        }
+        throw new IllegalStateException("那一行里没找到输入控件");
+    }
+
+    private static JTextField textFieldInRowOf(JLabel label) {
+        JComponent control = controlInRowOf(label);
+        if (control instanceof JTextField) {
+            return (JTextField) control;
+        }
+        throw new IllegalStateException("那一行的控件不是文本框：" + control.getClass().getName());
+    }
+
+    /** 上传框里显示的文字：有值时是值本身，空值是提示语 */
+    private static String boxText(JComponent box) {
+        List<JLabel> labels = find(box, JLabel.class);
+        return labels.isEmpty() ? null : labels.get(0).getText();
+    }
+
+    /**
+     * 上传框该显示什么：目标在就显示值本身，不在（或值为空）显示提示语——钉住 UploadBox.setValue 的写法。
+     * 判存在的规则跟界面共用 {@link ManagedFiles#present}，本机有没有那些文件都算出同样的结论
+     */
+    private static String boxDisplay(String key, Properties effective) {
+        ManagedFiles.Entry entry = ManagedFiles.of(key);
+        String value = effective.getProperty(key, "");
+        return ManagedFiles.present(entry, value)
+                ? value : "把 " + entry.what() + " 拖到这里，或点击选择";
+    }
+
+    /** 这个容器里叫这个名字的第一个按钮 */
+    private static JButton buttonIn(Container root, String text) {
+        List<JButton> found = buttonsNamed(root, text);
+        if (found.isEmpty()) {
+            throw new IllegalStateException("里面没找到「" + text + "」按钮");
+        }
+        return found.get(0);
+    }
+
+    /** 把一份数据送进这个控件自己的处理器（和「粘贴」同一条路）；返回它认不认，抛了算不认并打出堆栈 */
+    private static boolean receive(JComponent target, Transferable data) {
+        AtomicBoolean accepted = new AtomicBoolean();
+        Throwable error = onEdt(() -> accepted.set(target.getTransferHandler()
+                .importData(new TransferHandler.TransferSupport(target, data))));
+        if (error != null) {
+            error.printStackTrace();
+            return false;
+        }
+        return accepted.get();
+    }
+
+    /** 这个控件接不接「文件列表」这种拖拽数据 */
+    private static boolean acceptsFiles(JComponent target, Path file) {
+        TransferHandler handler = target.getTransferHandler();
+        return handler != null && handler.canImport(
+                new TransferHandler.TransferSupport(target, fileList(file.toFile())));
+    }
+
+    /** 界面上填路径的写法：绝对路径 + 正斜杠 */
+    private static String plainPath(Path path) {
+        return path.toAbsolutePath().toString().replace('\\', '/');
+    }
+
+    /** 手工拼一个只有一种 flavor 的 Transferable（文件和字符串两处共用） */
+    private static Transferable single(DataFlavor flavor, Object value) {
+        return new Transferable() {
+            @Override
+            public DataFlavor[] getTransferDataFlavors() {
+                return new DataFlavor[]{flavor};
+            }
+
+            @Override
+            public boolean isDataFlavorSupported(DataFlavor asked) {
+                return flavor.equals(asked);
+            }
+
+            @Override
+            public Object getTransferData(DataFlavor asked) throws UnsupportedFlavorException {
+                if (!isDataFlavorSupported(asked)) {
+                    throw new UnsupportedFlavorException(asked);
+                }
+                return value;
+            }
+        };
+    }
+
+    /** 文件管理器拖进来时的 flavor */
+    private static Transferable fileList(File... files) {
+        return single(DataFlavor.javaFileListFlavor, List.of(files));
+    }
+
+    /** Ctrl+V 那条路要的字符串 flavor */
+    private static Transferable stringFlavor(String text) {
+        return single(DataFlavor.stringFlavor, text);
+    }
+
+    /** 本地剪贴板里那段字符串，拿不到就是 null */
+    private static String clipboardText(Clipboard clipboard) {
+        try {
+            Transferable data = clipboard.getContents(null);
+            return data == null ? null : (String) data.getTransferData(DataFlavor.stringFlavor);
+        } catch (UnsupportedFlavorException | IOException e) {
+            return null;
         }
     }
 

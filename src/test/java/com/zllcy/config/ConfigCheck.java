@@ -1,6 +1,7 @@
 package com.zllcy.config;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -41,6 +42,8 @@ public final class ConfigCheck {
             checkBomStripped(tempDir(root, "bom"));
             checkCharsetWarningIsCollected(tempDir(root, "charset-warn"));
             checkCookieWarningGoesToCallback(tempDir(root, "cookies"));
+            checkManagedUpload(tempDir(root, "managed-upload"));
+            checkFfmpegUpload(tempDir(root, "ffmpeg-upload"));
             checkWarningsNeverReachStdout(tempDir(root, "silent"));
         } catch (IllegalStateException e) {
             // 内置模板读不到（资源没拷进输出目录）后面每条都跑不下去，补一条收尾，免得甩一坨堆栈
@@ -290,7 +293,191 @@ public final class ConfigCheck {
         is("构造 + 取 cookies 全程没往标准输出打东西", printed, "");
     }
 
+    /**
+     * 受管文件的落地规则：按配置键换成固定路径（bin/、cookies/ 下），复制覆盖。复制语义走的是界面上同一个
+     * {@link ManagedFiles#install}，只是目标换成临时目录——界面那边目标是启动目录的相对路径，
+     * 进程内没法测（那就得往仓库根写文件了）。
+     */
+    private static void checkManagedUpload(Path dir) throws Exception {
+        System.out.println("[受管文件上传]");
+
+        is("YouTube cookies 的落地路径", ManagedFiles.of("ytdlp.cookies.youtube").path(),
+                "cookies/cookies-youtube.txt");
+        is("B 站 cookies 的落地路径", ManagedFiles.of("ytdlp.cookies.bilibili").path(),
+                "cookies/cookies-bilibili.txt");
+        is("tdl 的落地路径", ManagedFiles.of("tdl.path").path(), "bin/tdl.exe");
+        is("yt-dlp 的落地路径", ManagedFiles.of("ytdlp.path").path(), "bin/yt-dlp.exe");
+        is("deno 的落地路径", ManagedFiles.of("ytdlp.deno").path(), "bin/deno.exe");
+        is("ffmpeg 的落地路径（仍是个目录，--ffmpeg-location 要的就是目录）",
+                ManagedFiles.of("ytdlp.ffmpeg").path(), "bin/ffmpeg");
+        // 期望 null 不能走 is()：它拿 expected.equals(actual) 比，期望值传 null 会空指针
+        ok("普通配置项不受管（也就是不会长出上传框）", ManagedFiles.of("proxy.url") == null);
+        ok("没见过的站点不受管", ManagedFiles.of("ytdlp.cookies.weibo") == null);
+        // 相对路径按程序启动目录解析，写进配置后指的就是复制到的那份；两层是布局要求，可执行文件/凭据不摊在根目录
+        Path managed = Paths.get(ManagedFiles.of("ytdlp.cookies.youtube").path());
+        ok("落地路径是相对路径", !managed.isAbsolute());
+        is("落在子目录里", managed.getNameCount(), 2);
+
+        Path source = dir.resolve("www.youtube.com_cookies.txt");
+        Path target = dir.resolve("cookies-youtube.txt");
+        Files.writeString(source, "first", StandardCharsets.UTF_8);
+
+        ManagedFiles.install(source, target);
+        is("复制过去", Files.readString(target, StandardCharsets.UTF_8), "first");
+        ok("源文件留在原处（只复制不搬走）", Files.isRegularFile(source));
+
+        Files.writeString(source, "second", StandardCharsets.UTF_8);
+        ManagedFiles.install(source, target);
+        is("再传一次覆盖旧的", Files.readString(target, StandardCharsets.UTF_8), "second");
+
+        // 挑中的就是目标本身（这里用同一个文件的另一种写法：中间夹一段 ..）。行为契约是不抛、内容原样
+        ManagedFiles.install(Paths.get(dir.toString(), "sub", "..", "cookies-youtube.txt"), target);
+        is("源就是目标时原样不动", Files.readString(target, StandardCharsets.UTF_8), "second");
+
+        // 目标所在的子目录还不存在（bin/、cookies/ 第一次上传时就是这样）：得自己把目录建出来，
+        // 不然真实布局下每次上传都是 NoSuchFileException
+        Path nested = dir.resolve("bin").resolve("yt-dlp.exe");
+        ManagedFiles.install(source, nested);
+        is("目标父目录不存在时自动建出来", Files.readString(nested, StandardCharsets.UTF_8), "second");
+
+        Path bilibili = dir.resolve("cookies-bilibili.txt");
+        String missing = ioFailure(() -> ManagedFiles.install(dir.resolve("没有这个文件.txt"), bilibili));
+        ok("源文件不存在时抛 IOException（" + missing + "）", missing != null);
+        String directory = ioFailure(() -> ManagedFiles.install(dir, bilibili));
+        ok("源是目录时抛 IOException（" + directory + "）", directory != null);
+        ok("被拒之后没留下目标文件", !Files.exists(bilibili));
+    }
+
+    /**
+     * 目录型受管项（ffmpeg）：一次要装一套文件，解析规则比单文件多几层——源可以是文件夹、
+     * 可以是里面的某个 exe，还可以是套了一层的解压包。这里把这几条路和几条拒绝全过一遍。
+     * fixture 都是几十字节的假文件，目标一律落在各自的临时子目录里，不碰真的 exe。
+     */
+    private static void checkFfmpegUpload(Path dir) throws Exception {
+        System.out.println("[ffmpeg 目录型上传]");
+        ManagedFiles.Entry entry = ManagedFiles.of("ytdlp.ffmpeg");
+
+        ok("这一项是目录型（清单里写着要装哪些文件）", entry.directory());
+        is("清单就是要装的那两个", entry.contents(), List.of("ffmpeg.exe", "ffprobe.exe"));
+        ok("单文件项没有清单，走的还是原来那条路", ManagedFiles.of("ytdlp.path").contents().isEmpty());
+
+        Path flat = tempDir(dir, "flat");
+        writeFixture(flat.resolve("ffmpeg.exe"), "new-ffmpeg");
+        writeFixture(flat.resolve("ffprobe.exe"), "new-ffprobe");
+        // 解压包里本来就有这个；留着才能证明「不给它拷」不是句废话
+        writeFixture(flat.resolve("ffplay.exe"), "player");
+
+        // present＝「现在就绪了没有」：界面拿它决定这一行的框显示值还是显示成空（只影响显示，
+        // 配置里的值原样保存）。单文件项看文件在不在，目录型还要清单里几个都齐
+        ManagedFiles.Entry fileEntry = ManagedFiles.of("ytdlp.path");
+        ok("空值 = 没就绪", !ManagedFiles.present(fileEntry, ""));
+        ok("指着一个不存在的文件 = 没就绪",
+                !ManagedFiles.present(fileEntry, dir.resolve("sub-没这个.exe").toString()));
+        ok("路径非法也是没就绪（不是崩）", !ManagedFiles.present(fileEntry, "坏\u0000路径"));
+        ok("文件在 = 就绪", ManagedFiles.present(fileEntry, flat.resolve("ffmpeg.exe").toString()));
+
+        ok("目录型的：清单齐了才算就绪", ManagedFiles.present(entry, flat.toString()));
+        ok("目录型的：指着单个文件不算", !ManagedFiles.present(entry, flat.resolve("ffmpeg.exe").toString()));
+        Path halfPresent = tempDir(dir, "present-half");
+        writeFixture(halfPresent.resolve("ffmpeg.exe"), "only");
+        ok("目录型的：缺一个就没就绪（框会显示成空，提醒重传）",
+                !ManagedFiles.present(entry, halfPresent.toString()));
+
+        Path target = dir.resolve("bin").resolve("ffmpeg");
+        ManagedFiles.install(entry, flat, target);
+        is("平铺目录：ffmpeg.exe 装进去了",
+                Files.readString(target.resolve("ffmpeg.exe"), StandardCharsets.UTF_8), "new-ffmpeg");
+        is("平铺目录：ffprobe.exe 也装进去了",
+                Files.readString(target.resolve("ffprobe.exe"), StandardCharsets.UTF_8), "new-ffprobe");
+        ok("ffplay.exe 不拷（yt-dlp 用不到它）", !Files.exists(target.resolve("ffplay.exe")));
+        ok("没在目标目录里留下临时文件", !Files.exists(target.resolve("ffmpeg.exe.tmp")));
+
+        writeFixture(flat.resolve("ffmpeg.exe"), "third-ffmpeg");
+        writeFixture(flat.resolve("ffprobe.exe"), "third-ffprobe");
+        ManagedFiles.install(entry, flat, target);
+        is("再传一次：ffmpeg.exe 被覆盖",
+                Files.readString(target.resolve("ffmpeg.exe"), StandardCharsets.UTF_8), "third-ffmpeg");
+        is("再传一次：ffprobe.exe 也被覆盖（不是只换了头一个）",
+                Files.readString(target.resolve("ffprobe.exe"), StandardCharsets.UTF_8), "third-ffprobe");
+
+        // 拖的就是「已经装好的那一份」（框里指着的目录本身）：逐个文件短路，不抛也不动内容
+        ManagedFiles.install(entry, target, target);
+        is("源就是目标时原样不动",
+                Files.readString(target.resolve("ffmpeg.exe"), StandardCharsets.UTF_8), "third-ffmpeg");
+
+        // 解压包套一层：gyan 这份就是 ffmpeg-7.0.2-full_build/bin/ 这个形状。旁边再放一个
+        // 只有 ffmpeg.exe 的子目录（名字排在前面），证明挑的是「两个都齐」的那个而不是碰上的第一个
+        Path pkg = tempDir(dir, "pkg");
+        writeFixture(pkg.resolve("a-half").resolve("ffmpeg.exe"), "half");
+        Path innerBin = tempDir(pkg, "bin");
+        writeFixture(innerBin.resolve("ffmpeg.exe"), "packed-ffmpeg");
+        writeFixture(innerBin.resolve("ffprobe.exe"), "packed-ffprobe");
+
+        Path nested = dir.resolve("nested").resolve("ffmpeg");
+        ManagedFiles.install(entry, pkg, nested);
+        is("套一层：从子目录里找到了 ffmpeg.exe",
+                Files.readString(nested.resolve("ffmpeg.exe"), StandardCharsets.UTF_8), "packed-ffmpeg");
+        ok("套一层：ffprobe.exe 也一起装了", Files.isRegularFile(nested.resolve("ffprobe.exe")));
+
+        // 拖的是里面某一个文件：按它所在目录解析（这里用 ffprobe.exe，走「文件 → 上级目录」那条）
+        Path perFile = dir.resolve("per-file").resolve("ffmpeg");
+        ManagedFiles.install(entry, innerBin.resolve("ffprobe.exe"), perFile);
+        ok("拖单个 exe：按它所在目录把两个都装了",
+                Files.isRegularFile(perFile.resolve("ffmpeg.exe"))
+                        && Files.isRegularFile(perFile.resolve("ffprobe.exe")));
+
+        // 只有 ffmpeg.exe、没有 ffprobe.exe：拒绝，而且一个字节都不动——留下的「装了一半」的目录
+        // 平时看不出来，要到 yt-dlp 合并那一步才炸
+        Path half = tempDir(dir, "only-ffmpeg");
+        writeFixture(half.resolve("ffmpeg.exe"), "alone");
+        Path occupiedTarget = dir.resolve("occupied-target").resolve("ffmpeg");
+        Files.createDirectories(occupiedTarget);
+        writeFixture(occupiedTarget.resolve("ffmpeg.exe"), "old");
+        String missingProbe = ioFailure(() -> ManagedFiles.install(entry, half, occupiedTarget));
+        ok("缺 ffprobe.exe 时拒绝，并说清缺的是哪个（" + missingProbe + "）",
+                missingProbe != null && missingProbe.contains("ffprobe.exe"));
+        is("被拒时旧的那份没被动过",
+                Files.readString(occupiedTarget.resolve("ffmpeg.exe"), StandardCharsets.UTF_8), "old");
+        ok("被拒时也没多出来一个新文件", !Files.exists(occupiedTarget.resolve("ffprobe.exe")));
+
+        Path nowhere = dir.resolve("never-created").resolve("ffmpeg");
+        String stillRefused = ioFailure(() -> ManagedFiles.install(entry, half, nowhere));
+        ok("目标本来就不存在时，连目录都不给建出来",
+                stillRefused != null && !Files.exists(dir.resolve("never-created")));
+
+        Path empty = tempDir(dir, "empty");
+        String nothing = ioFailure(() -> ManagedFiles.install(entry, empty, dir.resolve("x").resolve("ffmpeg")));
+        ok("连 ffmpeg.exe 都没有时说清找的是什么（" + nothing + "）",
+                nothing != null && nothing.contains("ffmpeg.exe"));
+
+        // 目标位置被一个同名文件占着（老布局或者手误留下的）：拦住，别把文件当目录用
+        Path occupied = dir.resolve("occupied");
+        writeFixture(occupied, "not a directory");
+        String taken = ioFailure(() -> ManagedFiles.install(entry, flat, occupied));
+        ok("目标被同名文件占着时拒绝（" + taken + "）", taken != null);
+        is("那个文件还是原样", Files.readString(occupied, StandardCharsets.UTF_8), "not a directory");
+
+        // 分派入口：单文件项拿到的还是单文件那条路——写的是目标文件本身，不会把 bin/xxx 当目录建
+        Path single = dir.resolve("single").resolve("yt-dlp.exe");
+        ManagedFiles.install(ManagedFiles.of("ytdlp.path"), flat.resolve("ffplay.exe"), single);
+        is("单文件项仍走单文件那条", Files.readString(single, StandardCharsets.UTF_8), "player");
+    }
+
     // —— 辅助 ——
+
+    /** 跑一段会抛 IOException 的动作，抛了返回异常消息，没抛返回 null */
+    private interface IoAction {
+        void run() throws IOException;
+    }
+
+    private static String ioFailure(IoAction action) {
+        try {
+            action.run();
+            return null;
+        } catch (IOException e) {
+            return e.getMessage();
+        }
+    }
 
     /** 换掉 System.out 跑一段，返回期间打出来的东西 */
     private static String captureStdout(Runnable action) {
@@ -307,6 +494,12 @@ public final class ConfigCheck {
 
     private static Path tempDir(Path root, String name) throws Exception {
         return Files.createDirectories(root.resolve(name));
+    }
+
+    /** 写个几十字节的假文件当 fixture：自检不碰真的可执行文件 */
+    private static void writeFixture(Path file, String content) throws Exception {
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, content, StandardCharsets.UTF_8);
     }
 
     private static ConfigStore store(Path dir) {
