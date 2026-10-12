@@ -20,7 +20,7 @@ public class YtdlpDownloader extends AbstractDownloader {
         super(config);
     }
 
-    /** 兜底策略，所以恒为 true */
+    /** 兜底：恒为 true */
     @Override
     public boolean supports(String url) {
         return true;
@@ -55,8 +55,8 @@ public class YtdlpDownloader extends AbstractDownloader {
     protected List<String> buildArgs(String url, Consumer<String> warn) {
         List<String> args = new ArrayList<>();
 
-        // 输出编码交给配置统一驱动：yt-dlp 默认按系统 ANSI 代码页往管道写（简体中文 = GBK），
-        // 指定成和 Java 端解码一样的字符集，两边就不会对不上；要回退成 GBK 也只改配置
+        // yt-dlp 默认按系统 ANSI 代码页往管道写（中文系统是 GBK）；指定成与 Java 端解码一致的字符集，
+        // 两边才不会对不上，回退成 GBK 也只改配置
         args.add("--encoding");
         args.add(config.ytdlpCharset().name());
 
@@ -68,11 +68,11 @@ public class YtdlpDownloader extends AbstractDownloader {
         }
         opt(args, "--ffmpeg-location", config.ffmpegDir());
         opt(args, "--proxy", config.proxy());
-        // 站点不匹配、或 cookies 文件不存在时都不会加这个参数——
-        // 裸的 --cookies 会让 yt-dlp 直接报错中止（文件不在时 cookieFor 会通过 warn 说一声）
+        // 站点不匹配或文件不存在时都不加这个参数：裸的 --cookies 会让 yt-dlp 直接报错中止
+        //（文件不在时 cookieFor 会走 warn 提示）
         opt(args, "--cookies", config.cookieFor(Urls.hostOf(url), warn));
 
-        // bv*+ba/b 而不是 bestvideo+bestaudio：后者要求站点有独立的音视频流，
+        // bv*+ba/b 而非 bestvideo+bestaudio：后者要求站点有独立音视频流，
         // 只有单文件格式的站点会直接报 Requested format is not available
         args.add("-f");
         args.add("bv*+ba/b");
@@ -85,7 +85,6 @@ public class YtdlpDownloader extends AbstractDownloader {
         args.add("-o");
         args.add(config.outputTemplate());
 
-        // URL 放最后，选项在前
         args.add(url);
         return args;
     }

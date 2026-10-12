@@ -25,7 +25,7 @@ import java.util.function.Consumer;
 
 /**
  * 自检。不引测试框架（项目一贯的零依赖），直接 {@code java com.zllcy.SelfCheck} 跑。
- * 重点盖三样容易悄悄坏掉的东西：进度解析正则、杀进程树的真实效果、队列的取消语义。
+ * 重点盖三样不易察觉的回归：进度解析正则、杀进程树的真实效果、队列的取消语义。
  * 全程用本地假下载器，不碰网络，不写任何文件。
  *
  * @author zllcy
@@ -57,11 +57,9 @@ public final class SelfCheck {
         }
     }
 
-    // —— 各项检查 ——
-
     private static void checkProgressParser() {
         System.out.println("[进度解析]");
-        // 这几行是从真实下载里抄下来的，不是编的
+        // 真实下载输出的样本
         near("45.3%", ProgressParser.YTDLP.parse(
                 "[download]  45.3% of    5.16MiB at  746.36KiB/s ETA 00:07"), 0.453);
         near("100%", ProgressParser.YTDLP.parse(
@@ -98,8 +96,8 @@ public final class SelfCheck {
     }
 
     /**
-     * 杀进程树。只杀父进程的话，孙进程会一直占着输出管道的写端，readLine() 读不到 EOF，任务永远不结束。
-     * 所以必须带一个对照组，证明「不做」确实会坏。
+     * 杀进程树。只杀父进程的话孙进程会一直占着管道写端，readLine() 读不到 EOF，任务永远不结束；
+     * 所以要带对照组，证明「不做」确实会坏。
      */
     private static void checkKillTree() throws Exception {
         System.out.println("[杀进程树]");
@@ -143,8 +141,8 @@ public final class SelfCheck {
     }
 
     /**
-     * 取消正在跑的任务。关键断言有两个：状态必须是「已取消」而不是「失败」（被强杀的进程退出码是垃圾值），
-     * 以及必须在几秒内结束——只杀父进程的话孙进程会把 readLine 挂住。
+     * 取消正在跑的任务。关键断言：状态是「已取消」而不是「失败」（被强杀的进程退出码是垃圾值），
+     * 且必须在几秒内结束（只杀父进程的话孙进程会把 readLine 挂住）。
      */
     private static void checkCancelRunningTask() throws Exception {
         System.out.println("[取消正在跑的任务]");
@@ -176,7 +174,7 @@ public final class SelfCheck {
         ok("失败信息带上退出码：" + task.message(), task.message().contains("退出码 3"));
     }
 
-    /** 解析出来的进度要真的传到任务上——AbstractDownloader 那层包装漏转发的话，正则再对界面上也不动 */
+    /** 进度要真的传到任务上：AbstractDownloader 那层包装漏转发的话，正则再对界面上也不动 */
     private static void checkProgressReachesTask() throws Exception {
         System.out.println("[进度转发到任务]");
         DownloadQueue queue = newQueue(new FakeDownloader(ProgressParser.YTDLP, "cmd", "/c",
@@ -189,8 +187,8 @@ public final class SelfCheck {
         near("输出里的百分比传到了任务上", task.progress(), 0.453);
         is("有进度的任务仍然是成功", task.state(), TaskState.SUCCEEDED);
 
-        // 反方向：没有进度输出的下载器（tdl）不能把进度改成 0，
-        // 0 和「不知道」必须分得开，否则界面会把排队中的任务画成跑马灯
+        // 反方向：没有进度输出的下载器（tdl）不能把进度改成 0——0 和「不知道」必须分得开，
+        // 否则界面会把排队中的任务画成跑马灯
         DownloadQueue tdlLike = newQueue("cmd", "/c", "exit", "0");
         DownloadTask tdlTask = tdlLike.add("https://t.me/x");
         tdlLike.start();
@@ -225,7 +223,7 @@ public final class SelfCheck {
 
     /**
      * 跑着被取消 → 重试 → 跑完。钉的是「取消标记被清干净」：不清的话第二轮收尾会立刻又判成已取消，
-     * 而且它还是上一轮那一刀的直接依据。
+     * 而它还是上一轮那一刀的直接依据。
      */
     private static void checkRetryCanceledTask() throws Exception {
         System.out.println("[取消后重试]");
@@ -269,8 +267,6 @@ public final class SelfCheck {
         awaitIdle(queue);
         is("拒绝之后没有偷偷再跑一遍", downloader.calls(), 1);
     }
-
-    // —— 假下载器：跑本地命令，完全不碰网络 ——
 
     /** 把 executable 和参数固定死，URL 参数忽略 */
     private static final class FakeDownloader extends AbstractDownloader {
@@ -325,7 +321,7 @@ public final class SelfCheck {
     }
 
     /**
-     * 第 N 次调用跑第 N 组命令，超出范围就重复最后一组。计数器加在 {@link #buildArgs} 里而不是
+     * 第 N 次调用跑第 N 组命令，超出范围重复最后一组。计数器必须加在 {@link #buildArgs} 里而不是
      * {@link #executable}：download() 开头先调 executable()，只有 buildArgs 是每次执行各调一次的。
      */
     private static final class ScriptedDownloader extends AbstractDownloader {
@@ -469,7 +465,7 @@ public final class SelfCheck {
 
     /**
      * 等任务走到终态。不能用 {@link #awaitIdle} 代替：isBusy() 在 worker take 之后、running=task
-     * 之前有一瞬间是 false，会提前返回，接着断言就变成莫名其妙的「期望 FAILED 实际 RUNNING」
+     * 之前有一瞬间是 false，会提前返回，断言就变成莫名其妙的「期望 FAILED 实际 RUNNING」
      */
     private static void awaitFinished(DownloadTask task, long timeoutMs) throws Exception {
         long deadline = System.currentTimeMillis() + timeoutMs;
@@ -480,8 +476,6 @@ public final class SelfCheck {
             ok("任务在 " + timeoutMs + "ms 内跑完（超时了，还停在 " + task.state() + "）", false);
         }
     }
-
-    // —— 断言 ——
 
     private static void ok(String what, boolean condition) {
         if (condition) {

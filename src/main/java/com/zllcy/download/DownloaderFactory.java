@@ -21,7 +21,7 @@ public class DownloaderFactory {
                 new YtdlpDownloader(config)));
     }
 
-    /** 直接指定下载器列表。加站点时用它，自检时也用它注入假下载器 */
+    /** 直接指定下载器列表：加站点时用，自检也用它注入假下载器 */
     public DownloaderFactory(List<Downloader> downloaders) {
         this.downloaders = downloaders;
     }

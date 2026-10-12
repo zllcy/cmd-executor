@@ -4,8 +4,7 @@ import java.net.URI;
 import java.util.Locale;
 
 /**
- * URL 处理：补协议头、取主机名。
- * 全部是纯函数，方便单独验证。
+ * URL 处理：补协议头、取主机名。全是纯函数，方便单独验证。
  *
  * @author zllcy
  */
@@ -30,9 +29,7 @@ public final class Urls {
         }
     }
 
-    /**
-     * 判断是否带协议头。不能只查 ":"，否则 "t.me:443/x" 会被误判成有协议。
-     */
+    /** 不能只查 ":"：那样 "t.me:443/x" 会被误判成带协议头 */
     private static boolean hasScheme(String url) {
         int index = url.indexOf("://");
         return index > 0 && url.substring(0, index).matches("[a-zA-Z][a-zA-Z0-9+.-]*");

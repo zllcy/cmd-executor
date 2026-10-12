@@ -4,8 +4,7 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * 一次外部命令的执行结果。
- * 用它取代「返回 int 退出码」是为了让失败带上原因，调用方想忽略都难。
+ * 一次外部命令的执行结果，比裸退出码多带失败原因。
  *
  * @author zllcy
  */
@@ -21,12 +20,12 @@ public final class CommandResult {
         this.tail = tail;
     }
 
-    /** 进程正常跑完了（不代表成功，还要看退出码） */
+    /** 进程跑完了（不代表成功，还要看退出码） */
     public static CommandResult launched(int exitCode, List<String> tail) {
         return new CommandResult(true, exitCode, tail);
     }
 
-    /** 进程根本没起来：找不到可执行文件、权限不足、被中断等 */
+    /** 进程没起来：找不到可执行文件、权限不足、被中断等 */
     public static CommandResult notLaunched(String reason) {
         return new CommandResult(false, -1, Collections.singletonList(reason));
     }

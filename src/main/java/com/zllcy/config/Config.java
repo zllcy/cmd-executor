@@ -12,11 +12,8 @@ import java.util.Properties;
 import java.util.function.Consumer;
 
 /**
- * 配置。构造好之后状态不再变，交给各个 Downloader 共用。
- * <p>
- * 只管「怎么解释配置值」，「从哪读、怎么写」全在 {@link ConfigStore}。值来自两处，后者覆盖前者：
- * classpath 里打进 jar 的模板，加上工作目录下的同名文件（界面里改配置写的就是这份）。
- * 路径最好写正斜杠，原因见 {@code src/main/resources/config.properties} 开头那段。
+ * 配置，构造后状态不再变，交给各个 Downloader 共用。只管怎么解释配置值，
+ * 「从哪读、怎么写」全在 {@link ConfigStore}（两层：classpath 模板 + 工作目录下的同名文件）。
  *
  * @author zllcy
  */
@@ -39,7 +36,7 @@ public final class Config {
 
     /**
      * 包内可见而不是 private：自检要拿现造的 Properties 直接建 Config，验证「存盘 → 读回 → 解释成路径」
-     * 整条链路。对外仍然只能通过 {@link #load()} 拿到实例。
+     * 整条链路；对外仍只经 {@link #load()} 拿实例。
      */
     Config(Properties props) {
         List<String> warnings = new ArrayList<>();
@@ -61,24 +58,24 @@ public final class Config {
         return load(ConfigStore.standard());
     }
 
-    /** 用指定的 store 加载。界面里注入过 store 就必须走这个，否则重新加载会绕开它读到别处去 */
+    /** 用指定的 store 加载；界面注入过 store 就必须走这个，否则重新加载会绕开它读到别处去 */
     public static Config load(ConfigStore store) {
         return new Config(store.effective());
     }
 
     /**
-     * 加载过程中攒下来的问题（目前只有字符集配错这一种）。不在这里打印：Config 既不知道前端是
-     * 命令行还是界面，也不知道自己在哪个线程上被建——谁加载谁负责送到用户看得见的地方。
+     * 加载时攒下来的问题（目前只有字符集配错）。这里不打印：Config 不知道前端是命令行还是界面，
+     * 也不知道自己在哪个线程上被建，由加载方负责送到用户看得见的地方。
      */
     public List<String> warnings() {
         return warnings;
     }
 
     /**
-     * 该站点用哪个 cookies 文件。没有配置、或者文件不存在时返回 null（不带 cookies 继续下载）。
+     * 该站点用哪个 cookies 文件；没配置或文件不存在时返回 null（不带 cookies 继续下载）。
      *
-     * @param warn 文件配了却不在时说话的口子。走调用方给的通道而不是自己打印——这个方法是在
-     *             worker 线程上下载途中被调的。<b>不许抛异常</b>：抛上去会被兜成「内部错误」判失败
+     * @param warn 文件配了却不在时说话的口子。走调用方通道而不是自己打印——本方法在 worker 线程上被调，
+     *             <b>不许抛异常</b>：抛上去会被兜成「内部错误」判失败
      */
     public Path cookieFor(String host, Consumer<String> warn) {
         Objects.requireNonNull(warn, "warn");
@@ -107,7 +104,7 @@ public final class Config {
         return null;
     }
 
-    /** 按主机名匹配，不用 {@code url.contains(...)}——后者会把路径或查询参数里带 "youtube" 的也算上 */
+    /** 按主机名匹配；{@code url.contains(...)} 会把路径或查询参数里带 "youtube" 的也算上 */
     private static boolean hostMatches(String host, String domain) {
         return host.equals(domain) || host.endsWith("." + domain);
     }
@@ -144,7 +141,7 @@ public final class Config {
         try {
             return Charset.forName(value);
         } catch (IllegalArgumentException e) {
-            // 不打印，攒进 warnings 交给加载方（见 warnings() 的说明）
+            // 不打印，攒进 warnings 交给加载方
             warnings.add("[警告] " + key + " 的值 " + value + " 不是有效字符集，改用 " + fallback.name());
             return fallback;
         }

@@ -20,7 +20,7 @@ public final class TaskTableModel extends AbstractTableModel {
 
     private static final String[] COLUMNS = {"#", "地址", "工具", "状态", "进度", "说明"};
 
-    /** 进度列的列号，装渲染器和自检时都要用 */
+    /** 进度列列号：装渲染器和自检都要用 */
     public static final int COLUMN_PROGRESS = 4;
 
     private final List<DownloadTask> tasks = new ArrayList<>();
@@ -35,14 +35,14 @@ public final class TaskTableModel extends AbstractTableModel {
         return row >= 0 && row < tasks.size() ? tasks.get(row) : null;
     }
 
-    /** 整体刷新。任务数量是个位数，不值得为「只刷一行」维护行号映射 */
+    /** 整体刷新：任务是两位数以内，不值得为「只刷一行」维护行号映射 */
     public void refreshAll() {
         if (!tasks.isEmpty()) {
             fireTableRowsUpdated(0, tasks.size() - 1);
         }
     }
 
-    /** 是否有任务在跑但拿不到百分比（tdl）。界面据此决定要不要持续重绘 */
+    /** 有任务在跑但拿不到百分比（tdl）；界面据此决定要不要持续重绘 */
     public boolean hasRunningWithoutProgress() {
         for (DownloadTask task : tasks) {
             if (task.state() == TaskState.RUNNING && task.progress() < 0) {
@@ -69,11 +69,11 @@ public final class TaskTableModel extends AbstractTableModel {
 
     @Override
     public boolean isCellEditable(int row, int column) {
-        // 不返回 false 的话，双击任务行会进入编辑态，把地址改成一个不存在的任务
+        // 返回 true 的话，双击任务行会进编辑态，能把地址改成不存在的任务
         return false;
     }
 
-    /** 不实现的话所有列都是 Object，进度列拿不到 Double，也就没法用进度条渲染 */
+    /** 不实现的话所有列都是 Object，进度列拿不到 Double，进度条渲染就失效了 */
     @Override
     public Class<?> getColumnClass(int column) {
         if (column == 0) {
@@ -93,7 +93,7 @@ public final class TaskTableModel extends AbstractTableModel {
             case 2:
                 return task.tool();
             case 3:
-                // 用户点了取消、但进程还没死透的这几百毫秒里，给个「取消中…」的反馈
+                // 取消后进程还没死透的这几百毫秒里给个反馈
                 return task.isCancelRequested() && task.state() == TaskState.RUNNING
                         ? "取消中…" : task.state().label();
             case COLUMN_PROGRESS:
@@ -104,8 +104,8 @@ public final class TaskTableModel extends AbstractTableModel {
     }
 
     /**
-     * 进度列的渲染器：画成进度条。必须拿着 model——光看单元格的值分不清「还没开始」和
-     * 「正在下但拿不到百分比」，两者都是负数，但一个该显示空条，另一个该显示跑马灯。
+     * 进度列渲染器：画成进度条。必须拿着 model——单元格的值分不清「还没开始」和
+     * 「正在下但拿不到百分比」，两者都是负数，但一个该空条、一个该跑马灯。
      */
     public static final class ProgressRenderer extends JProgressBar implements TableCellRenderer {
 
@@ -126,7 +126,7 @@ public final class TaskTableModel extends AbstractTableModel {
             double fraction = value instanceof Double ? (Double) value : -1;
 
             if (state == TaskState.SUCCEEDED) {
-                // 下完了就是 100%。tdl 全程没有百分比，这里更不能拿它的 -1 去显示跑马灯
+                // 下完就是 100%。tdl 全程没有百分比，别拿它的 -1 去显示跑马灯
                 show(1.0);
             } else if (state == TaskState.RUNNING && fraction >= 0) {
                 show(fraction);
@@ -135,8 +135,7 @@ public final class TaskTableModel extends AbstractTableModel {
                 setString("");
                 setIndeterminate(true);
             } else {
-                // 排队中 / 失败 / 已取消：空条，什么也不显示。
-                // 排队中也显示跑马灯的话，看着像已经在下了
+                // 排队中 / 失败 / 已取消：空条。排队中也跑马灯的话，看着像已经在下了
                 show(-1);
             }
             return this;
@@ -144,7 +143,7 @@ public final class TaskTableModel extends AbstractTableModel {
 
         private void show(double fraction) {
             // 顺序不能反：不确定模式下 setValue 会被忽略，
-            // 先 setValue 再 setIndeterminate(false) 的话进度条会一直跑马灯，永远不显示百分比
+            // 先 setValue 再 setIndeterminate(false) 会一直跑马灯，永远不显示百分比
             setIndeterminate(false);
             if (fraction < 0) {
                 setValue(0);

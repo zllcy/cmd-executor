@@ -13,18 +13,17 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 /**
- * 程序启动目录下的受管文件：可执行文件落在 {@code bin/}，cookies 落在 {@code cookies/}，
- * 都跟根目录分开，不混在一起。
+ * 程序启动目录下的受管文件：可执行文件落在 {@code bin/}，cookies 落在 {@code cookies/}。
  * <p>
- * 配置键到落地路径只有这一份映射：界面靠它决定哪一行是上传框、复制成什么名字、确认框里说什么。
+ * 配置键到落地路径只有这一份映射：界面靠它决定哪一行是上传框、复制成什么名字。
  *
  * @author zllcy
  */
 public final class ManagedFiles {
 
     /**
-     * 一个受管项：相对程序启动目录的路径、提示语里怎么称呼它，以及目录型项要装进去的文件名。
-     * 文件名清单非空 ⇔ 目标是目录，一次上传装一整套（ffmpeg 那种：ffmpeg.exe + ffprobe.exe）。
+     * 一个受管项：相对程序启动目录的路径、提示语里的称呼、目录型项要装进去的文件名。
+     * 文件名清单非空 ⇔ 目标是目录，一次上传装一整套（ffmpeg.exe + ffprobe.exe）。
      */
     public static final class Entry {
 
@@ -42,7 +41,7 @@ public final class ManagedFiles {
             return path;
         }
 
-        /** 拖进来的那个东西叫什么，用在提示语和 tooltip 里 */
+        /** 拖进来的东西叫什么，用在提示语和 tooltip 里 */
         public String what() {
             return what;
         }
@@ -70,7 +69,7 @@ public final class ManagedFiles {
     private ManagedFiles() {
     }
 
-    /** 这个配置键受不受管，受管就返回它的落地信息（null = 不受管，界面照旧给输入框） */
+    /** 这个配置键的落地信息；null = 不受管，界面照旧给输入框 */
     public static Entry of(String key) {
         return ENTRIES.get(key);
     }
@@ -78,8 +77,8 @@ public final class ManagedFiles {
     /**
      * 值指向的东西现在在不在（目录型的要清单里的文件都齐，缺一个就等于没装好）。
      * <p>
-     * 界面拿它决定这一行的上传框是显示值还是显示成空：空框 = 这块还没传东西，一眼看得出要传哪个。
-     * 它只影响显示——配置里那个值原样保留，手动把文件拷进 bin/、cookies/ 之后照样是通的。
+     * 只影响显示：界面上空框 = 还没传东西。配置里那个值原样保留，手动把文件拷进
+     * bin/、cookies/ 之后照样能跑。
      */
     public static boolean present(Entry entry, String value) {
         if (value == null || value.isEmpty()) {
@@ -107,10 +106,10 @@ public final class ManagedFiles {
     }
 
     /**
-     * 按受管项的类型装到 target 上（target 是程序启动目录下的相对路径）。界面只走这一条。
+     * 按受管项的类型装到 target 上（target 是相对程序启动目录的路径）。界面只走这一条。
      * <p>
      * 分派必须显式写出来：目录型漏掉这一手会落到单文件那支，把一个文件原地写成名叫
-     * {@code bin/ffmpeg} 的东西——不报错、也没人查，直到 yt-dlp 合并时才炸。
+     * {@code bin/ffmpeg} 的东西——不报错也没人查，直到 yt-dlp 合并时才炸。
      */
     public static void install(Entry entry, Path source, Path target) throws IOException {
         if (entry.directory()) {
@@ -123,21 +122,21 @@ public final class ManagedFiles {
     /**
      * 把选中的文件复制到目标上替换旧的。
      * <p>
-     * 先落到临时文件再原子改名：Windows 上 {@code Files.copy(REPLACE_EXISTING)} 是「先删旧的、
-     * 再拷新的」，拷到一半失败（磁盘满、源在选完之后没了）旧的就已经回不来了。
+     * 先落临时文件再原子改名：Windows 上 {@code Files.copy(REPLACE_EXISTING)} 是先删旧的再拷新的，
+     * 拷到一半失败（磁盘满、源没了）旧的就已经回不来了。
      */
     public static void install(Path source, Path target) throws IOException {
-        // 源是目录时不能放行：Windows 上 Files.copy 会把目标删掉、原地建一个同名空目录，一声不吭，
-        // 之后只会看到「文件不存在」
+        // 源是目录时不能放行：Windows 上 Files.copy 会把目标删掉、原地建一个同名空目录，
+        // 一声不吭，之后只会看到「文件不存在」
         if (!Files.isRegularFile(source)) {
             throw new IOException("所选路径不是文件：" + source);
         }
-        // 挑中的就是目标本身（在文件框里选了程序目录里那份），没什么可拷的
+        // 源和目标是一份（在文件框里选了程序目录里那份），没什么可拷的
         if (source.toAbsolutePath().normalize().equals(target.toAbsolutePath().normalize())) {
             return;
         }
 
-        // bin/ 和 cookies/ 可能还没建过（清干净重跑、或者从以前摊在根目录的老布局升上来）
+        // bin/ 和 cookies/ 可能还没建过（清干净重跑，或从摊在根目录的老布局升上来）
         Path dir = target.toAbsolutePath().normalize().getParent();
         if (dir != null) {
             Files.createDirectories(dir);
@@ -159,14 +158,14 @@ public final class ManagedFiles {
     }
 
     /**
-     * 目录型的上传：把 {@code required} 里的文件从 source 那边复制到 targetDir 里。
+     * 目录型的上传：把 {@code required} 里的文件从 source 复制到 targetDir。
      * <p>
-     * 先验证后拷贝——缺文件时一个字节都不动，免得留下装了一半的目录（那个状态 yt-dlp 那边
-     * 要到合并时才报错，很难往回追）。
+     * 先验证后拷贝——缺文件时一个字节都不动，免得留下装了一半的目录（yt-dlp 要到合并时
+     * 才报错，很难往回追）。
      */
     private static void installDirectory(Path source, Path targetDir, List<String> required)
             throws IOException {
-        // 目标被同名文件占着（老版本或手误留下的）：先拦住，不然下面 createDirectories 会报得莫名其妙
+        // 目标被同名文件占着：先拦住，不然下面 createDirectories 会报得莫名其妙
         if (Files.exists(targetDir) && !Files.isDirectory(targetDir)) {
             throw new IOException("目标位置被一个同名文件占着，先把它删掉："
                     + targetDir.toAbsolutePath().normalize());
@@ -184,10 +183,9 @@ public final class ManagedFiles {
     }
 
     /**
-     * 找出要装的那几个文件所在的目录。丢进来的是文件夹就用它，是文件就用它所在目录
-     * （单独拖 ffmpeg.exe 进来也很常见）。该目录里凑不齐再看一层子目录——gyan 的解压包
-     * 正是 {@code ffmpeg-7.0.2-full_build/bin/} 这个形状。多个候选按名字取第一个，顺序固定，
-     * 不看文件系统的脸色。
+     * 找出要装的那几个文件所在的目录：丢进来的是文件夹就用它，是文件就用它所在目录。
+     * 该目录凑不齐再看一层子目录（gyan 的解压包正是 {@code ffmpeg-7.0.2-full_build/bin/}
+     * 这个形状）。多个候选按名字取第一个，顺序固定，不看文件系统的返回顺序。
      */
     private static Path requireDirectoryWith(Path source, List<String> required) throws IOException {
         List<Path> candidates = new ArrayList<>();
@@ -202,7 +200,7 @@ public final class ManagedFiles {
         } else {
             throw new IOException("选中的路径不是文件也不是文件夹：" + source);
         }
-        // 子目录也算候选：解压包外面多套一层是常态。先复制一份再扩，免得边遍历边改
+        // 先复制一份再扩：边遍历边改 candidates 会抛 ConcurrentModificationException
         for (Path candidate : List.copyOf(candidates)) {
             candidates.addAll(subdirectories(candidate));
         }
@@ -238,7 +236,7 @@ public final class ManagedFiles {
         throw new IOException("没有找到 " + required.get(0) + "：" + source);
     }
 
-    /** 直接子目录，按名字排好序；列不出来就当没有子目录，反正真正找不到文件时会有更贴切的报错 */
+    /** 直接子目录，按名字排序；列不出来就当没有，反正找不到文件时会有更贴切的报错 */
     private static List<Path> subdirectories(Path dir) {
         List<Path> found = new ArrayList<>();
         try (Stream<Path> children = Files.list(dir)) {

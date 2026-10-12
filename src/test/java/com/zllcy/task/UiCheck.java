@@ -37,6 +37,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -44,7 +45,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * 界面结构的自检。
  * <p>
  * 放在 {@code com.zllcy.task} 而不是 {@code com.zllcy.ui}：{@link DownloadTask} 的构造函数和状态迁移
- * 都是包内可见的——只有 {@link DownloadQueue} 能建任务、驱动状态机，这个约束不为测试放开。
+ * 都是包内可见的，这个约束不为测试放开。
  * <p>
  * 刻意<b>不</b>调 {@code setVisible(true)}：验的是组件装配和模型取数，窗口观感只能靠人眼看。
  *
@@ -124,8 +125,7 @@ public final class UiCheck {
         TaskTableModel model = new TaskTableModel();
         TaskTableModel.ProgressRenderer renderer = new TaskTableModel.ProgressRenderer(model);
 
-        // 排队中的任务进度字段也是负数，但它必须显示成空条——
-        // 显示跑马灯的话看着像已经在下了
+        // 排队中的任务进度字段也是负数，但必须显示成空条——跑马灯看着像已经在下了
         model.add(new DownloadTask(1, "https://example.com/q", "yt-dlp"));
         JProgressBar bar = render(renderer, -1.0, 0);
         ok("排队中显示空条而不是跑马灯",
@@ -143,8 +143,7 @@ public final class UiCheck {
         is("进度条数值", bar.getValue(), 45);
         is("进度条文字", bar.getString(), "45%");
 
-        // 关键顺序：不确定模式下 setValue 会被忽略。这条断言就是钉住
-        // 「必须先 setIndeterminate(false) 再 setValue」，写反了进度条会一直跑马灯
+        // 钉住「先 setIndeterminate(false) 再 setValue」：不确定模式下 setValue 被忽略，写反了会一直跑马灯
         render(renderer, -1.0, 1);
         bar = render(renderer, 0.8, 1);
         ok("从不确定切回确定模式后数值生效", !bar.isIndeterminate() && bar.getValue() == 80);
@@ -172,8 +171,7 @@ public final class UiCheck {
     }
 
     /**
-     * 重试的字段重置：一次钉死整份契约。直接在任务上调，不起 worker，零抖动——
-     * 起真队列去验这个的话，「重试那一刻还是不是排队中」根本没法断言
+     * 重试的字段重置：直接在任务上调、不起 worker——起真队列的话，「重试那一刻还是不是排队中」没法断言
      */
     private static void checkMarkQueuedResets() {
         System.out.println("[重试回到排队中]");
@@ -196,17 +194,21 @@ public final class UiCheck {
     }
 
     /**
-     * 「重试」按钮真的接通了。走的是拒绝路径：刚添加进来的行还在排队中，点重试应当说清为什么没动它。
-     * 全程不点「开始」，所以不会起 worker、不会真的下载。
+     * 「添加」之后队列自己就开跑（界面上没有「开始」按钮），「重试」按钮也真的接通了；
+     * 重试走的是拒绝路径——那一行还在下载中，点重试应当说清为什么没动它。
+     * <p>
+     * <b>必须</b>注入假下载器：添加就会启动 worker，拿真工厂会把 yt-dlp 起起来去下 example.com。
+     * 假下载器卡在 download() 里不返回，那一行稳稳停在「下载中」，正好用来验证「正在跑」这条路。
      */
     private static void checkRetryButton() throws Exception {
-        System.out.println("[重试按钮]");
+        System.out.println("[添加即开跑与重试按钮]");
         Path dir = Files.createTempDirectory("cmd-executor-uicheck-retry");
+        AtomicReference<DownloadFrame> holder = new AtomicReference<>();
+        BlockingDownloader downloader = new BlockingDownloader();
         try {
-            // 用临时 store：点「添加」会走到真的下载器工厂，但只问 supports()，不碰可执行文件
             ConfigStore store = new ConfigStore(dir.resolve("config.properties"));
-            AtomicReference<DownloadFrame> holder = new AtomicReference<>();
-            Throwable buildError = onEdt(() -> holder.set(new DownloadFrame(Config.load(store), store)));
+            Throwable buildError = onEdt(() -> holder.set(new DownloadFrame(Config.load(store), store,
+                    new DownloaderFactory(List.of(downloader)))));
             ok("构造不抛异常" + (buildError == null ? "" : "：" + buildError), buildError == null);
             if (buildError != null) {
                 buildError.printStackTrace();
@@ -215,31 +217,65 @@ public final class UiCheck {
 
             DownloadFrame frame = holder.get();
             JTable table = find(frame, JTable.class).get(0);
+            ok("界面上没有「开始」按钮", buttonsNamed(frame, "开始").isEmpty());
+
             Throwable actionError = onEdt(() -> {
                 inputArea(frame).setText("https://example.com/retry-me");
                 buttonNamed(frame, "添加").doClick();
+            });
+            ok("输入 → 添加不抛异常" + (actionError == null ? "" : "：" + actionError),
+                    actionError == null);
+
+            // 不点任何按钮，看那一行会不会自己跑起来；worker 在另一个线程上，只能轮询等
+            is("添加之后没人再点按钮，那一行自己进了「下载中」",
+                    awaitState(table, 0, "下载中"), "下载中");
+            is("地址进了表格", table.getModel().getRowCount(), 1);
+
+            Throwable retryError = onEdt(() -> {
                 table.setRowSelectionInterval(0, 0);
                 buttonNamed(frame, "重试").doClick();
             });
-            ok("输入 → 添加 → 选中 → 重试这一串不抛异常"
-                    + (actionError == null ? "" : "：" + actionError), actionError == null);
+            ok("选中 → 重试不抛异常" + (retryError == null ? "" : "：" + retryError),
+                    retryError == null);
 
             // 空转一个事件，把按钮动作触发的 flush 走完
             onEdt(() -> { });
 
-            is("地址进了表格", table.getModel().getRowCount(), 1);
-            is("被拒绝的行没被改动", table.getModel().getValueAt(0, 3), "排队中");
+            is("被拒绝的行没被改动", stateOf(table, 0), "下载中");
             String log = logText(frame);
+            ok("日志里报的是加了就开跑" + (log.isEmpty() ? "（日志区是空的）" : ""),
+                    log.contains("已加入 1 个地址，开跑"));
             ok("日志里说清了为什么没动" + (log.isEmpty() ? "（日志区是空的）" : ""),
                     log.contains("没有可重试的任务"));
-
-            onEdt(frame::dispose);
         } finally {
+            // 先放行卡着的假下载器：让它自己跑完收尾，别把状态机停在半路
+            downloader.release();
+            if (holder.get() != null) {
+                SwingUtilities.invokeAndWait(holder.get()::dispose);
+            }
             deleteRecursively(dir);
         }
     }
 
-    /** 真正建一次窗口，但不显示。能抓住布局、渲染器装配、字段初始化顺序这类错 */
+    /** 等表格里这一行变成期望的状态，返回最后看到的值（超时就把当时的值报出去） */
+    private static String awaitState(JTable table, int row, String expected) throws Exception {
+        long deadline = System.currentTimeMillis() + 10_000;
+        String actual = stateOf(table, row);
+        while (!expected.equals(actual) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+            actual = stateOf(table, row);
+        }
+        return actual;
+    }
+
+    /** 表格里这一行的状态列（模型只能从 EDT 上读） */
+    private static String stateOf(JTable table, int row) throws Exception {
+        AtomicReference<Object> state = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> state.set(table.getModel().getValueAt(row, 3)));
+        return (String) state.get();
+    }
+
+    /** 真正建一次窗口但不显示：抓布局、渲染器装配、字段初始化顺序这类错 */
     private static void checkFrameBuilds() throws Exception {
         System.out.println("[窗口装配]");
         Config config = Config.load();
@@ -265,12 +301,16 @@ public final class UiCheck {
         is("标题", frame.getTitle(), "cmd-executor 下载器");
         ok("关窗交给确认逻辑处理，而不是直接退出",
                 frame.getDefaultCloseOperation() == JFrame.DO_NOTHING_ON_CLOSE);
+        // 图标来自 target/classes/icon.png（构建时拷的资源）；漏拷或读不动的话这里就是空的，
+        // 窗口又退回 Java 默认图标——这条断言同时守着资源拷贝那一步
+        ok("窗口图标装上了（" + frame.getIconImages().size() + " 张）",
+                !frame.getIconImages().isEmpty());
 
         SwingUtilities.invokeAndWait(frame::dispose);
     }
 
     /**
-     * 配置通过 {@code setFactory()} 生效。{@link DownloadQueue#add} 在加入那一刻就用工厂解析出工具名，
+     * 配置通过 {@code setFactory()} 生效：{@link DownloadQueue#add} 在加入那一刻就用工厂解析出工具名，
      * 所以这里不起 worker、纯同步就能验「换完之后加进来的任务认的是新工厂」。
      */
     private static void checkFactorySwap() {
@@ -284,15 +324,14 @@ public final class UiCheck {
         is("已经加进来的任务不被追溯改动", earlier.tool(), "旧工具");
     }
 
-    /** 对话框里 3 个文本框的排列顺序，就是 FIELDS 里既不受管也不是 CHARSET 的那几项（受管行整块是上传框） */
+    /** 对话框里 3 个文本框的排列顺序＝ FIELDS 里既不受管也不是 CHARSET 的那几项 */
     private static final String[] TEXT_KEYS = {
             "proxy.url", "download.dir", "output.template",
     };
 
     /**
      * 6 行受管项：三个可执行文件 + 两份 cookies + ffmpeg 目录，整块都是上传框。
-     * ffmpeg 那行特殊：目标是个目录，一次要装两个文件，界面上的类型放行和多文件手势自检盖不到
-     * （真拖拽构造不出来，见 {@link #checkDropTargets}）
+     * ffmpeg 那行的类型放行和多文件手势自检盖不到（真拖拽构造不出来，见 {@link #checkDropTargets}）。
      */
     private static final List<String> MANAGED_KEYS = List.of(
             "tdl.path", "ytdlp.path", "ytdlp.deno",
@@ -304,10 +343,9 @@ public final class UiCheck {
     /**
      * 对话框既要能打开不炸，也要真的显示出了配置里的值——只数控件个数的话，控件都在但全是空的照样通过。
      * <p>
-     * tdl.path 特意配成一个不存在的文件：受管行要显示成空（用户一眼看出这项还没传），而保存时
-     * 配置里的值必须原样写回——「显示规则只影响显示」这条就靠它钉住。其余几行跟着本机
-     * bin/、cookies/ 里有没有文件走，期望值由 {@link #boxDisplay} 用同一套规则算出来，
-     * 所以这台机器传没传过都跑得出同样的结论。
+     * tdl.path 特意配成一个不存在的文件：受管行显示成空，而保存时配置里的值必须原样写回——
+     * 「显示规则只影响显示」靠它钉住。其余几行的期望值由 {@link #boxDisplay} 用同一套规则算出来，
+     * 本机传没传过都跑得出同样的结论。
      */
     private static void checkConfigDialog() throws Exception {
         System.out.println("[配置对话框]");
@@ -338,6 +376,8 @@ public final class UiCheck {
             }
 
             ConfigDialog dialog = holder.get();
+            // 这里的 owner 是 null（真实运行时才有主窗口），继承指望不上，图标得它自己装
+            ok("对话框图标也装上了", !dialog.getIconImages().isEmpty());
             List<JTextField> fields = find(dialog, JTextField.class);
             List<JComboBox> boxes = find(dialog, JComboBox.class);
             is("字段控件齐了（3 个文本框 + 2 个下拉框；6 行受管项是上传框）",
@@ -346,8 +386,8 @@ public final class UiCheck {
             ok("文本框显示的就是配置里的值" + shownMismatch(fields, effective),
                     mismatches(fields, effective).isEmpty());
 
-            // 6 行受管项整块是上传框：点它开的文件框是模态的，自动点不了（和「浏览…」一个待遇），
-            // 这里钉的是「不是输入框、显示着配置里的值或提示语、两个链接按钮在」
+            // 上传框点开的文件框是模态的、自动点不了；这里钉的是「不是输入框、显示着值或提示语、
+            // 两个链接按钮在」
             for (String key : MANAGED_KEYS) {
                 JComponent box = controlInRowOf(labelFor(dialog, key));
                 ok(key + " 行是上传框，不是输入框", !(box instanceof JTextField));
@@ -375,15 +415,14 @@ public final class UiCheck {
                             + (saveError.get() == null ? "" : "：" + saveError.get()),
                     saveError.get() == null);
             ok("保存后回报已保存", dialog.saved());
-            // 走一趟「界面读值 → 存盘 → 再读回」的闭环：控件里显示的确实是能存下去的值
+            // 走一遍「界面读值 → 存盘 → 再读回」的闭环：控件里显示的确实是能存下去的值
             is("界面里的值原样存进了文件", store.effective().getProperty("proxy.url"), PROXY_PROBE);
-            // tdl.path 那行刚才显示的是空（目标不在），但保存写回去的还是配置里的原值——
+            // tdl.path 那行刚才显示成空（目标不在），保存写回去的仍是配置里的原值：
             // 显示规则只影响显示，不是「看不见就当没配」
             is("显示成空的那一行，保存仍写回原值",
                     store.effective().getProperty("tdl.path"), missingProgram);
 
-            // 另一个空指针点是它。对话框这时已经 dispose 了，但按钮和监听器还活着，
-            // 照样能点——恢复默认只动控件，不碰窗口
+            // 对话框这时已经 dispose 了，但按钮和监听器还活着、照样能点；恢复默认只动控件、不碰窗口
             AtomicReference<Throwable> restoreError = new AtomicReference<>();
             SwingUtilities.invokeAndWait(() -> {
                 try {
@@ -402,12 +441,12 @@ public final class UiCheck {
 
     /**
      * 文件落到行里。灌进去的传输只有「粘贴」那种形状：公开的 {@code TransferSupport} 构造器造出来的
-     * {@code isDrop()} 恒为 false，真拖放事件离不开原生 peer，构造不出来。文件/目录行上两种形状走同一条路，
-     * 所以下面钉的就是真拖放也走的分支。钉不了、只能人眼的三处：真 OS 拖拽本身、会弹模态框的拒绝路径
+     * {@code isDrop()} 恒为 false，真拖放事件离不开原生 peer。文件/目录行上两种形状走同一条路，
+     * 所以下面钉的就是真拖放也走的分支。只能人眼的三处：真 OS 拖拽本身、会弹模态框的拒绝路径
      * （一次多个、类型不对），还有受管行的复制——它只认真拖拽，这里能钉的只是「粘贴形状不认」。
      * <p>
-     * ffmpeg 那一行的两处放宽（目录型对「文件/文件夹」两种形状都收、收到多个文件也照收）同样只能人眼验：
-     * 它们都在真拖拽那条路上，粘贴形状压根走不到——上面那几条「不认」的断言对它照样成立，别以为盖到了。
+     * ffmpeg 那一行的两处放宽（目录型两种形状都收、收到多个文件也照收）同样只能人眼验：都在真拖拽
+     * 那条路上，粘贴形状走不到——上面那几条「不认」的断言对它照样成立，不要当成已覆盖。
      */
     private static void checkDropTargets() throws Exception {
         System.out.println("[拖拽接收文件]");
@@ -426,8 +465,8 @@ public final class UiCheck {
             Path file = Files.writeString(dir.resolve("送进来的.txt"), "送进来的内容");
             Path folder = Files.createDirectory(dir.resolve("送进来的目录"));
 
-            // 带输入框的路径行只剩下载目录这一行（可执行文件、cookies、ffmpeg 都整块是上传框了），
-            // 拿它当代表：送一次文件夹列表，路径填进输入框（「浏览…」的效果），源目录不挪窝
+            // 带输入框的路径行只剩下载目录这一行；拿它当代表：送一次文件夹列表，
+            // 路径填进输入框（「浏览…」的效果），源目录不挪窝
             JLabel dirLabel = labelFor(dialog, "download.dir");
             JTextField downloadDir = textFieldInRowOf(dirLabel);
             ok("目录行的输入框接了文件列表", acceptsFiles(downloadDir, folder));
@@ -440,14 +479,14 @@ public final class UiCheck {
             ok("往那一行的标签上送，也认", receive(dirLabel, fileList(folder.toFile())));
             is("从标签上送进来一样填进输入框", downloadDir.getText(), plainPath(folder));
 
-            // 类型不对就拒绝（认不认是在 importData 里按种类定的，canImport 只看 flavor）。
-            // 粘贴形状不弹拒绝框——那个框只对真拖拽弹，弹了这里就永远等下去，所以能直接断言
+            // 类型不对就拒绝（认不认在 importData 里按种类定，canImport 只看 flavor）。
+            // 粘贴形状不弹拒绝框，弹了这里就永远等下去，所以能直接断言
             String beforeRefuse = downloadDir.getText();
             ok("目录行对文件不认，输入框也不动",
                     !receive(downloadDir, fileList(file.toFile()))
                             && beforeRefuse.equals(downloadDir.getText()));
 
-            // 按钮也在行里，接线一个都不能漏（受管行没有「浏览…」，整块是上传框）
+            // 按钮也在行里，接线一个都不能漏
             List<JButton> browses = buttonsNamed(dialog, "浏览…");
             is("只剩下载目录一行有「浏览…」", browses.size(), 1);
             ok("每个「浏览…」都接了文件列表", browses.stream().allMatch(button -> acceptsFiles(button, file)));
@@ -464,8 +503,8 @@ public final class UiCheck {
                                 && buttonsNamed(box, "清除").size() == 1);
 
                 // 点「清除」清成空，当闸门的对照组：这一行的复制只认真拖拽，粘贴形状（isDrop=false）
-                // 进来必须原封不动，否则剪贴板里放着文件时误按一下 Ctrl+V 就把 bin/ 或 cookies/ 里那份换了。
-                // 闸门要是被拆掉，这里会先撞上那个确认框——自检是挂住，不是干净地失败
+                // 进来必须原封不动，否则剪贴板里有文件时误按 Ctrl+V 就把 bin/ 或 cookies/ 里那份换了。
+                // 闸门被拆掉的话这里会先撞上那个确认框——自检是挂住，不是干净地失败
                 onEdt(() -> buttonIn(box, "清除").doClick());
                 String emptied = boxText(box);
                 ok(key + " 行点「清除」后框里回到提示语", emptied != null && emptied.contains("拖到这里"));
@@ -473,8 +512,8 @@ public final class UiCheck {
                 Path target = Paths.get(ManagedFiles.of(key).path());
                 // 存在性用 exists 而不是 isRegularFile：ffmpeg 那行的目标是目录
                 if (Files.exists(target)) {
-                    // 拿这一行自己的目标当被送进来的那个——源就是目标时 ManagedFiles.install 直接返回
-                    //（目录型是逐个文件短路），闸门万一破了也不会真写盘，但框里的值会被改成受管路径，断在这儿
+                    // 拿这一行自己的目标当送进来的那个：源就是目标时 install 直接返回（目录型逐个文件
+                    // 短路），闸门万一破了也不会真写盘，但框里的值会被改成受管路径，断在这儿
                     ok(key + " 行对粘贴形状不认，框里原封不动",
                             !receive(box, fileList(target.toFile())) && emptied.equals(boxText(box)));
                 } else {
@@ -482,7 +521,7 @@ public final class UiCheck {
                 }
             }
 
-            // 一次送多个：不认，而且不能弹模态框——拒绝框只对真拖拽弹，弹了这里就永远等下去
+            // 一次送多个：不认，而且不能弹模态框（弹了这里就永远等下去）
             ok("一次送两个目录不认，输入框也不动",
                     !receive(downloadDir, fileList(folder.toFile(), folder.toFile()))
                             && plainPath(folder).equals(downloadDir.getText()));
@@ -494,8 +533,8 @@ public final class UiCheck {
                     !acceptsFiles(proxy, file) && !receive(proxy, fileList(file.toFile()))
                             && before.equals(proxy.getText()));
 
-            // 文本框的 Ctrl+C / Ctrl+V 走的是同一个处理器，转发写漏了这里就会死。
-            // 用本地 Clipboard 验，不碰系统剪贴板；复制到另一个输入框上粘，避开文本框处理器内部的同一控件短路
+            // 文本框的 Ctrl+C / Ctrl+V 走同一个处理器，转发写漏了这里就会死。
+            // 用本地 Clipboard 验，不碰系统剪贴板；复制到另一个输入框上粘，避开同一控件短路
             JTextField template = textFieldInRowOf(labelFor(dialog, "output.template"));
             onEdt(() -> {
                 template.setText("前面选中后面");
@@ -514,7 +553,7 @@ public final class UiCheck {
                     receive(downloadDir, stringFlavor("粘进来的"))
                             && "粘进来的".equals(downloadDir.getText()));
         } finally {
-            // 必须还回去：ConfigDialog 构造里 pack() 过，是可显示窗口，不 dispose 这个 JVM 到点也不会退（自检就挂那儿了）
+            // 必须 dispose：ConfigDialog 构造里 pack() 过、是可显示窗口，不 dispose 这个 JVM 到点也不会退
             if (holder.get() != null) {
                 SwingUtilities.invokeAndWait(holder.get()::dispose);
             }
@@ -524,7 +563,7 @@ public final class UiCheck {
 
     /**
      * 配置里的毛病要真的显示到日志区里，不能只躺在 {@code Config.warnings()} 里。盯的是整条投递链：
-     * warnings() → 构造时 post → pending 队列 → EDT 上 flush → 日志区文档，少哪一环都是「配错了但没提示」。
+     * warnings() → 构造时 post → pending 队列 → EDT 上 flush → 日志区文档，少哪一环都是「配错了没提示」。
      */
     private static void checkConfigWarningsReachLog() throws Exception {
         System.out.println("[配置警告进日志区]");
@@ -567,7 +606,7 @@ public final class UiCheck {
         }
     }
 
-    /** 在 EDT 上跑一段并把异常收回来。Swing 里抛出来的东西经常没人接，不主动收就成了静默失败 */
+    /** 在 EDT 上跑一段并把异常收回来：Swing 里抛的东西经常没人接，不主动收就成了静默失败 */
     private static Throwable onEdt(Runnable action) {
         AtomicReference<Throwable> error = new AtomicReference<>();
         try {
@@ -594,7 +633,7 @@ public final class UiCheck {
         throw new IllegalStateException("窗口里没找到可编辑的输入框");
     }
 
-    /** 日志区的文本。窗口里那个不可编辑的 JTextArea 就是它，可编辑的是粘地址的输入框 */
+    /** 日志区的文本：窗口里那个不可编辑的 JTextArea */
     private static String logText(DownloadFrame frame) {
         for (JTextArea area : find(frame, JTextArea.class)) {
             if (!area.isEditable()) {
@@ -640,8 +679,8 @@ public final class UiCheck {
             if (type.isInstance(child)) {
                 found.add(type.cast(child));
             }
-            // 不往下拉框内部走：它自带一个 JTextField 编辑器和一个箭头按钮，
-            // 都是外观的实现细节，不是对话框里的字段，数进来数目就错了
+            // 不往下拉框内部走：它自带的 JTextField 编辑器和箭头按钮是外观的实现细节，
+            // 不是对话框里的字段，数进来数目就错了
             if (child instanceof Container && !(child instanceof JComboBox)) {
                 collect((Container) child, type, found);
             }
@@ -668,10 +707,7 @@ public final class UiCheck {
         throw new IllegalStateException("对话框里没找到「" + key + "」那一行");
     }
 
-    /**
-     * 标签那一行里 gridx=1 的控件：普通行是输入框，受管行是上传框。
-     * 从标签往下数，撞到下一行的标签（gridx 回到 0）就算这一行没有
-     */
+    /** 标签那一行里 gridx=1 的控件；从标签往下数，撞到下一行标签（gridx 回到 0）就算这行没有 */
     private static JComponent controlInRowOf(JLabel label) {
         Container group = label.getParent();
         GridBagLayout layout = (GridBagLayout) group.getLayout();
@@ -703,8 +739,8 @@ public final class UiCheck {
     }
 
     /**
-     * 上传框该显示什么：目标在就显示值本身，不在（或值为空）显示提示语——钉住 UploadBox.setValue 的写法。
-     * 判存在的规则跟界面共用 {@link ManagedFiles#present}，本机有没有那些文件都算出同样的结论
+     * 上传框该显示什么：目标在就显示值本身，不在（或值为空）显示提示语；判存在的规则跟界面共用
+     * {@link ManagedFiles#present}，本机有没有那些文件都算出同样的结论
      */
     private static String boxDisplay(String key, Properties effective) {
         ManagedFiles.Entry entry = ManagedFiles.of(key);
@@ -722,7 +758,7 @@ public final class UiCheck {
         return found.get(0);
     }
 
-    /** 把一份数据送进这个控件自己的处理器（和「粘贴」同一条路）；返回它认不认，抛了算不认并打出堆栈 */
+    /** 把数据送进控件自己的处理器（和「粘贴」同一条路）；返回认不认，抛了算不认并打出堆栈 */
     private static boolean receive(JComponent target, Transferable data) {
         AtomicBoolean accepted = new AtomicBoolean();
         Throwable error = onEdt(() -> accepted.set(target.getTransferHandler()
@@ -832,6 +868,37 @@ public final class UiCheck {
         @Override
         public CommandResult download(String url, CommandListener listener) {
             throw new UnsupportedOperationException("自检不真的下载");
+        }
+    }
+
+    /** 卡在 download() 里不返回，让任务停在「下载中」——给「加了就开跑」当靶子；起真下载器会去下 example.com */
+    private static final class BlockingDownloader implements Downloader {
+
+        private final CountDownLatch released = new CountDownLatch(1);
+
+        @Override
+        public String name() {
+            return "自检假下载器";
+        }
+
+        @Override
+        public boolean supports(String url) {
+            return true;
+        }
+
+        @Override
+        public CommandResult download(String url, CommandListener listener) {
+            try {
+                // 中断也放行：关窗那条路会打断 worker，别把它永远挂在这儿
+                released.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return CommandResult.notLaunched("自检：没有真的下载");
+        }
+
+        void release() {
+            released.countDown();
         }
     }
 

@@ -15,8 +15,7 @@ import java.util.stream.Stream;
 /**
  * 配置存读的自检。全程在临时目录里跑，一个字节都不会碰项目根下真正的 {@code config.properties}。
  * <p>
- * 重点盖的是「存下去再读回来还是不是原来那个值」——这类 bug 不会当场报错，
- * 而是过几天以「路径怎么不对了」的形式出现，最难查。
+ * 重点盖「存下去再读回来还是不是原来那个值」——这类 bug 过几天才以「路径怎么不对了」的形式出现。
  *
  * @author zllcy
  */
@@ -46,7 +45,7 @@ public final class ConfigCheck {
             checkFfmpegUpload(tempDir(root, "ffmpeg-upload"));
             checkWarningsNeverReachStdout(tempDir(root, "silent"));
         } catch (IllegalStateException e) {
-            // 内置模板读不到（资源没拷进输出目录）后面每条都跑不下去，补一条收尾，免得甩一坨堆栈
+            // 内置模板读不到（资源没拷进输出目录）后面每条都跑不下去；补一条收尾，免得打出一堆堆栈
             System.out.println("  FAIL  后续检查无法继续：" + e.getMessage());
             failed++;
         } finally {
@@ -60,17 +59,14 @@ public final class ConfigCheck {
         }
     }
 
-    /**
-     * 模板里出现的每个键，界面都得能改到——防的是「往 config.properties 加了一项却忘了加进 KEYS」，
-     * 那种情况下这一项在界面上根本不显示，用户既看不到也删不掉。
-     */
+    /** 模板里的每个键界面都得能改到：加了项却忘了加进 KEYS 的话，这一项在界面上根本不显示 */
     private static void checkSchemaCoversTemplate(Path dir) {
         System.out.println("[键表覆盖模板]");
         Properties base;
         try {
             base = store(dir).base();
         } catch (IllegalStateException e) {
-            // 构建时资源没拷到输出目录就是这条。说清楚就行，别甩一堆堆栈
+            // 资源没拷到输出目录就是这条；说清楚即可，不打堆栈
             ok("读到了内置模板（" + e.getMessage() + "）", false);
             return;
         }
@@ -79,7 +75,7 @@ public final class ConfigCheck {
         ok("输出模板这一项在键表里", ConfigStore.KEYS.contains("output.template"));
     }
 
-    /** 存下去再读回来，逐键比对。各种会被 Properties 转义规则咬到的值都过一遍 */
+    /** 存下去再读回来逐键比对；各种会被 Properties 转义规则咬到的值都过一遍 */
     private static void checkRoundTrip(Path dir) throws Exception {
         System.out.println("[存读往返]");
         ConfigStore store = store(dir);
@@ -101,15 +97,15 @@ public final class ConfigCheck {
     }
 
     /**
-     * 反斜杠路径要能一路走到 {@link Config} 的 getter 上。光比 Properties 字面量不够——
-     * 模板里专门警告过反斜杠会被吃掉，所以这里走完整的「存盘 → 读回 → 解释成路径」。
+     * 反斜杠路径要一路走到 {@link Config} 的 getter 上：光比 Properties 字面量不够，
+     * 这里走完整的「存盘 → 读回 → 解释成路径」。
      */
     private static void checkPathSurvivesIntoConfig(Path dir) throws Exception {
         System.out.println("[反斜杠路径不被吃掉]");
         ConfigStore store = store(dir);
 
         Properties edited = store.effective();
-        // 这是用户真的会粘进来的形式（资源管理器里复制路径就是这个样子）
+        // 用户真的会粘进来的形式（资源管理器里复制路径就是这个样子）
         edited.setProperty("tdl.path", "C:\\Software\\tdl\\tdl.exe");
         store.save(edited);
 
@@ -118,9 +114,8 @@ public final class ConfigCheck {
     }
 
     /**
-     * 只写与内置默认不同的项，没动过的项不该出现在覆盖文件里。「只有一项」这条还防着一个很阴的坑：
-     * 算「现有内容」时如果拿覆盖文件当完整配置读，缺的键会被当成空串，模板里凡是值非空的项
-     * 就都成了「被改成了空」——表现出来就是这里期望 1 却数出 5 行。
+     * 只写与内置默认不同的项。「只有一项」这条还防着一个坑：算「现有内容」时如果拿覆盖文件当
+     * 完整配置读，缺的键会被当成空串，模板里凡是值非空的项都成了「被改成了空」——这里会数出 5 行。
      */
     private static void checkOnlyDiffIsWritten(Path dir) throws Exception {
         System.out.println("[只写差异]");
@@ -135,10 +130,7 @@ public final class ConfigCheck {
         is("就是改过的那一项", lines.get(0), "proxy.url=http://127.0.0.1:1080");
     }
 
-    /**
-     * 内容没变就不该重写文件。用「往文件里塞一行注释，看它还在不在」判定，而不是比 mtime——
-     * 重写是确定性的，时间戳的精度不是。
-     */
+    /** 内容没变就不该重写文件；用「塞一行注释看它还在不在」判定，不比 mtime——时间戳精度不可靠 */
     private static void checkUnchangedFileIsNotRewritten(Path dir) throws Exception {
         System.out.println("[没改动就不重写]");
         ConfigStore store = store(dir);
@@ -160,8 +152,8 @@ public final class ConfigCheck {
     }
 
     /**
-     * 用户手写的、本工具不认识的键不能被悄悄删掉——第一版就丢过：保存时只写受管键，
-     * 文件里那行 {@code my.key=...} 随下一次保存人间蒸发。
+     * 用户手写的、本工具不认识的键不能被悄悄删掉：保存时只写受管键的话，
+     * 文件里那行 {@code my.key=...} 会随下一次保存消失。
      */
     private static void checkForeignKeysSurvive(Path dir) throws Exception {
         System.out.println("[不认识的键要留着]");
@@ -214,10 +206,7 @@ public final class ConfigCheck {
         is("BOM 被剥掉了，键名没被污染", store.local().getProperty("tdl.charset"), "GBK");
     }
 
-    /**
-     * 字符集写错时不能当场打印，得攒进 {@link Config#warnings()} 交给加载方——
-     * 界面模式下构造 Config 时窗口还没建起来，打到 stdout 用户永远看不到。
-     */
+    /** 字符集写错不能当场打印，得攒进 {@link Config#warnings()}：界面模式下构造 Config 时窗口还没建起来 */
     private static void checkCharsetWarningIsCollected(Path dir) throws Exception {
         System.out.println("[字符集写错要攒起来]");
         ConfigStore store = store(dir);
@@ -232,8 +221,8 @@ public final class ConfigCheck {
     }
 
     /**
-     * cookies 文件配了却不在时，提示要走调用方给的口子——这个判断是在 worker 线程上下载途中做的。
-     * 内置模板里 bilibili 那条本来就指向不存在的文件，所以不能「构造时统一查一遍」。
+     * cookies 文件配了却不在时，提示要走调用方给的口子：判断在 worker 线程上下载途中做，
+     * 且模板里 bilibili 那条本来就指向不存在的文件——不能「构造时统一查一遍」。
      */
     private static void checkCookieWarningGoesToCallback(Path dir) throws Exception {
         System.out.println("[cookies 缺失走回调]");
@@ -252,7 +241,7 @@ public final class ConfigCheck {
         ok("说了一句话，且带上具体是哪个文件" + said,
                 said.size() == 1 && said.get(0).contains("没有这个文件"));
 
-        // 反方向：没配 cookies 的站点本来就该安安静静，多嘴就成了噪音
+        // 反方向：没配 cookies 的站点本来就该保持安静
         ok("站点没配 cookies 时也返回 null", config.cookieFor("example.com", said::add) == null);
         is("而且一句话都不说", said.size(), 1);
 
@@ -270,9 +259,8 @@ public final class ConfigCheck {
     }
 
     /**
-     * 这两处提示以前是直接 {@code System.out.println} 的。换掉 stdout 跑一遍，必须一个字都没有。
-     * 断言放在恢复 stdout 之后：{@code ok()} 自己也要往控制台打，不恢复的话会被一起收走，
-     * 这个用例就既看不见结果、又永远「通过」。
+     * 警告不能落到 stdout。断言放在恢复 stdout 之后：{@code ok()} 自己也要往控制台打，
+     * 不恢复的话会被一起收走，这个用例既看不见结果又永远「通过」。
      */
     private static void checkWarningsNeverReachStdout(Path dir) throws Exception {
         System.out.println("[不再往标准输出跑]");
@@ -294,9 +282,8 @@ public final class ConfigCheck {
     }
 
     /**
-     * 受管文件的落地规则：按配置键换成固定路径（bin/、cookies/ 下），复制覆盖。复制语义走的是界面上同一个
-     * {@link ManagedFiles#install}，只是目标换成临时目录——界面那边目标是启动目录的相对路径，
-     * 进程内没法测（那就得往仓库根写文件了）。
+     * 受管文件的落地规则：按配置键换成固定路径（bin/、cookies/ 下），复制覆盖。走的是界面上同一个
+     * {@link ManagedFiles#install}，只是目标换成临时目录——界面那边目标是启动目录的相对路径，不能测。
      */
     private static void checkManagedUpload(Path dir) throws Exception {
         System.out.println("[受管文件上传]");
@@ -313,7 +300,7 @@ public final class ConfigCheck {
         // 期望 null 不能走 is()：它拿 expected.equals(actual) 比，期望值传 null 会空指针
         ok("普通配置项不受管（也就是不会长出上传框）", ManagedFiles.of("proxy.url") == null);
         ok("没见过的站点不受管", ManagedFiles.of("ytdlp.cookies.weibo") == null);
-        // 相对路径按程序启动目录解析，写进配置后指的就是复制到的那份；两层是布局要求，可执行文件/凭据不摊在根目录
+        // 相对路径按程序启动目录解析；两层是布局要求，可执行文件/凭据不摊在根目录
         Path managed = Paths.get(ManagedFiles.of("ytdlp.cookies.youtube").path());
         ok("落地路径是相对路径", !managed.isAbsolute());
         is("落在子目录里", managed.getNameCount(), 2);
@@ -330,11 +317,11 @@ public final class ConfigCheck {
         ManagedFiles.install(source, target);
         is("再传一次覆盖旧的", Files.readString(target, StandardCharsets.UTF_8), "second");
 
-        // 挑中的就是目标本身（这里用同一个文件的另一种写法：中间夹一段 ..）。行为契约是不抛、内容原样
+        // 源就是目标本身（这里用中间夹一段 .. 的另一种写法）；契约是不抛、内容原样
         ManagedFiles.install(Paths.get(dir.toString(), "sub", "..", "cookies-youtube.txt"), target);
         is("源就是目标时原样不动", Files.readString(target, StandardCharsets.UTF_8), "second");
 
-        // 目标所在的子目录还不存在（bin/、cookies/ 第一次上传时就是这样）：得自己把目录建出来，
+        // 目标子目录还不存在（bin/、cookies/ 第一次上传就是这样）：得自己建，
         // 不然真实布局下每次上传都是 NoSuchFileException
         Path nested = dir.resolve("bin").resolve("yt-dlp.exe");
         ManagedFiles.install(source, nested);
@@ -349,9 +336,8 @@ public final class ConfigCheck {
     }
 
     /**
-     * 目录型受管项（ffmpeg）：一次要装一套文件，解析规则比单文件多几层——源可以是文件夹、
-     * 可以是里面的某个 exe，还可以是套了一层的解压包。这里把这几条路和几条拒绝全过一遍。
-     * fixture 都是几十字节的假文件，目标一律落在各自的临时子目录里，不碰真的 exe。
+     * 目录型受管项（ffmpeg）：源可以是文件夹、可以是里面的某个 exe，还可以是套了一层的解压包。
+     * 这几条路和几条拒绝都过一遍。fixture 都是几十字节的假文件，不碰真的 exe。
      */
     private static void checkFfmpegUpload(Path dir) throws Exception {
         System.out.println("[ffmpeg 目录型上传]");
@@ -364,11 +350,10 @@ public final class ConfigCheck {
         Path flat = tempDir(dir, "flat");
         writeFixture(flat.resolve("ffmpeg.exe"), "new-ffmpeg");
         writeFixture(flat.resolve("ffprobe.exe"), "new-ffprobe");
-        // 解压包里本来就有这个；留着才能证明「不给它拷」不是句废话
+        // 解压包里本来就有它；留着才能证明「不给它拷」这条断言有效
         writeFixture(flat.resolve("ffplay.exe"), "player");
 
-        // present＝「现在就绪了没有」：界面拿它决定这一行的框显示值还是显示成空（只影响显示，
-        // 配置里的值原样保存）。单文件项看文件在不在，目录型还要清单里几个都齐
+        // present＝「现在就绪了没有」，只影响显示（配置里的值原样保存）；目录型还要清单里几个都齐
         ManagedFiles.Entry fileEntry = ManagedFiles.of("ytdlp.path");
         ok("空值 = 没就绪", !ManagedFiles.present(fileEntry, ""));
         ok("指着一个不存在的文件 = 没就绪",
@@ -400,13 +385,13 @@ public final class ConfigCheck {
         is("再传一次：ffprobe.exe 也被覆盖（不是只换了头一个）",
                 Files.readString(target.resolve("ffprobe.exe"), StandardCharsets.UTF_8), "third-ffprobe");
 
-        // 拖的就是「已经装好的那一份」（框里指着的目录本身）：逐个文件短路，不抛也不动内容
+        // 源就是已经装好的那份（框里指着的目录本身）：逐个文件短路，不抛也不动内容
         ManagedFiles.install(entry, target, target);
         is("源就是目标时原样不动",
                 Files.readString(target.resolve("ffmpeg.exe"), StandardCharsets.UTF_8), "third-ffmpeg");
 
-        // 解压包套一层：gyan 这份就是 ffmpeg-7.0.2-full_build/bin/ 这个形状。旁边再放一个
-        // 只有 ffmpeg.exe 的子目录（名字排在前面），证明挑的是「两个都齐」的那个而不是碰上的第一个
+        // 解压包套一层（gyan 这份就是 ffmpeg-7.0.2-full_build/bin/ 的形状）；旁边再放一个只有
+        // ffmpeg.exe 的子目录（名字排前面），证明挑的是「两个都齐」的而不是碰上的第一个
         Path pkg = tempDir(dir, "pkg");
         writeFixture(pkg.resolve("a-half").resolve("ffmpeg.exe"), "half");
         Path innerBin = tempDir(pkg, "bin");
@@ -419,15 +404,15 @@ public final class ConfigCheck {
                 Files.readString(nested.resolve("ffmpeg.exe"), StandardCharsets.UTF_8), "packed-ffmpeg");
         ok("套一层：ffprobe.exe 也一起装了", Files.isRegularFile(nested.resolve("ffprobe.exe")));
 
-        // 拖的是里面某一个文件：按它所在目录解析（这里用 ffprobe.exe，走「文件 → 上级目录」那条）
+        // 拖的是里面某一个文件：按它所在目录解析（这里走「文件 → 上级目录」那条）
         Path perFile = dir.resolve("per-file").resolve("ffmpeg");
         ManagedFiles.install(entry, innerBin.resolve("ffprobe.exe"), perFile);
         ok("拖单个 exe：按它所在目录把两个都装了",
                 Files.isRegularFile(perFile.resolve("ffmpeg.exe"))
                         && Files.isRegularFile(perFile.resolve("ffprobe.exe")));
 
-        // 只有 ffmpeg.exe、没有 ffprobe.exe：拒绝，而且一个字节都不动——留下的「装了一半」的目录
-        // 平时看不出来，要到 yt-dlp 合并那一步才炸
+        // 缺 ffprobe.exe：拒绝且一个字节都不动——「装了一半」的目录平时看不出来，
+        // 要到 yt-dlp 合并那一步才炸
         Path half = tempDir(dir, "only-ffmpeg");
         writeFixture(half.resolve("ffmpeg.exe"), "alone");
         Path occupiedTarget = dir.resolve("occupied-target").resolve("ffmpeg");
@@ -450,7 +435,7 @@ public final class ConfigCheck {
         ok("连 ffmpeg.exe 都没有时说清找的是什么（" + nothing + "）",
                 nothing != null && nothing.contains("ffmpeg.exe"));
 
-        // 目标位置被一个同名文件占着（老布局或者手误留下的）：拦住，别把文件当目录用
+        // 目标被同名文件占着：拦住，别把文件当目录用
         Path occupied = dir.resolve("occupied");
         writeFixture(occupied, "not a directory");
         String taken = ioFailure(() -> ManagedFiles.install(entry, flat, occupied));
@@ -462,8 +447,6 @@ public final class ConfigCheck {
         ManagedFiles.install(ManagedFiles.of("ytdlp.path"), flat.resolve("ffplay.exe"), single);
         is("单文件项仍走单文件那条", Files.readString(single, StandardCharsets.UTF_8), "player");
     }
-
-    // —— 辅助 ——
 
     /** 跑一段会抛 IOException 的动作，抛了返回异常消息，没抛返回 null */
     private interface IoAction {
@@ -496,7 +479,7 @@ public final class ConfigCheck {
         return Files.createDirectories(root.resolve(name));
     }
 
-    /** 写个几十字节的假文件当 fixture：自检不碰真的可执行文件 */
+    /** 几十字节的假文件当 fixture：自检不碰真的可执行文件 */
     private static void writeFixture(Path file, String content) throws Exception {
         Files.createDirectories(file.getParent());
         Files.writeString(file, content, StandardCharsets.UTF_8);

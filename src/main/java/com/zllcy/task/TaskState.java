@@ -3,8 +3,8 @@ package com.zllcy.task;
 /**
  * 一个下载任务的生命周期状态。
  * <p>
- * 没有单独的「取消中」状态：用户点了取消到进程真的死掉之间有几百毫秒，任务仍然是 RUNNING，
- * 界面靠 {@code isCancelRequested()} 显示「取消中…」，为此多一个枚举常量不划算。
+ * 没有「取消中」这个状态：从取消到进程真正退出之间任务仍是 RUNNING，
+ * 界面靠 {@code isCancelRequested()} 显示成「取消中…」。
  *
  * @author zllcy
  */
